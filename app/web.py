@@ -49,13 +49,17 @@ NFO_ON = os.getenv("SCRAPE_NFO", "1") not in ("0", "false", "False")
 ATTACHMENT_NAMES = frozenset((metadata.JSON_NAME, metadata.NFO_NAME,
                               metadata.POSTER_NAME, metadata.MANIFEST_NAME))
 POSTER_ON = os.getenv("SCRAPE_POSTER", "1") not in ("0", "false", "False")
-# 订阅自动化：订阅存在 data/subs.json，后台每隔 SUBS_INTERVAL 秒查一次
+# 订阅自动化：订阅存在任务库 state 表，后台每 SUBS_TICK 秒醒一次看谁到期
 SUBS = os.getenv("SUBS_PATH", "/data/subs.json")
 # 订阅待办：发现到的作品先记这里，再按上限逐轮提交（避免漏项与队头阻塞）
 BACKLOG = os.getenv("BACKLOG_PATH", "/data/backlog.json")
 # 愿望单在待办表里的分组键：和订阅平级，共用调度与去重
 WISH_KEY = "wishlist"
-SUBS_INTERVAL = max(300.0, float(os.getenv("SUBS_INTERVAL", "3600") or 3600))
+# 心跳 60 秒：谁该查由每条订阅自己的间隔决定，心跳只负责准时叫醒
+SUBS_TICK = 60.0
+# 老环境变量（秒）。新逻辑优先用网页设置里的「订阅间隔（分钟）」，
+# 没配过才回落到这个老变量 —— 单位不同，别混用。
+SUBS_INTERVAL_LEGACY = float(os.getenv("SUBS_INTERVAL", "0") or 0)
 # 归档回收：默认关闭（0），需要时再开，避免误删
 CLEANUP_MAX_GB = float(os.getenv("CLEANUP_MAX_GB", "0") or 0)
 CLEANUP_KEEP_RECENT = int(os.getenv("CLEANUP_KEEP_RECENT", "10") or 10)
@@ -2399,6 +2403,12 @@ def update_sub(key: str, updates: dict) -> dict:
         if new_filters.get("full_series") and not cur_filters.get("full_series"):
             sub["cursor"] = ""
         sub["filters"] = new_filters
+        # 筛选条件变了：把之前因「筛选不通过」被自动跳过的条目复活，按新条件重查
+        todo = backlog_load()
+        if backlog.revive(todo, resolved_key):
+            subs_save(data, todo)
+    if "schedule" in updates:
+        sub["schedule"] = _clean_schedule(updates["schedule"])
     subs_save(data)
     return {"ok": True, "sub": sub}
 
@@ -2526,7 +2536,8 @@ def retry_backlog(code: str, sub_key: str = "") -> dict:
         return {"ok": False, "error": "待办里没有这个番号"}
     data = subs_load()
     if code in known_codes_now():
-        backlog.mark(todo, target, code, backlog.QUEUED, "已在归档或下载中")
+        backlog.mark(todo, target, code, backlog.DONE, "已归档或下载中",
+                     reason=backlog.REASON_ARCHIVED)
         item.pop("job_id", None)
         subs_save(data, todo)
         return {"ok": True, "sub": target, "code": code, "started": False,
@@ -2642,7 +2653,107 @@ def backlog_load() -> dict:
     return legacy
 
 
-def run_subscriptions(only: str = "") -> dict:
+def _subs_base_interval_min() -> float:
+    """全局默认检查间隔（分钟）。
+
+    设置项优先；没配过才回落到老环境变量 SUBS_INTERVAL（单位是秒）。
+    """
+    val = 0.0
+    try:
+        val = float(get_setting("SUBS_INTERVAL_MIN") or 0)
+    except Exception:
+        val = 0.0
+    if val <= 0:
+        val = (SUBS_INTERVAL_LEGACY / 60.0) if SUBS_INTERVAL_LEGACY else 60.0
+    return max(1.0, val)
+
+
+def _clean_schedule(raw) -> dict:
+    """订阅自己的节奏：间隔（分钟）/ 时窗 / 优先级。"""
+    if not isinstance(raw, dict):
+        raw = {}
+    window = raw.get("window") or []
+    if not isinstance(window, (list, tuple)):
+        window = []
+    window = [str(w) for w in window][:2]
+    while len(window) < 2:
+        window.append("")
+    try:
+        interval = max(0, int(raw.get("interval_min") or 0))
+    except Exception:
+        interval = 0
+    try:
+        priority = int(raw.get("priority") or 0)
+    except Exception:
+        priority = 0
+    return {"interval_min": interval, "window": window, "priority": priority}
+
+
+def _subs_schedule(sub: dict) -> dict:
+    return _clean_schedule((sub or {}).get("schedule") or {})
+
+
+def _parse_hm(text: str):
+    try:
+        parts = str(text).strip().split(":")
+        return int(parts[0]) * 60 + int(parts[1])
+    except Exception:
+        return None
+
+
+def _in_window(window, now: float | None = None) -> bool:
+    """时窗内才提交。空窗口 = 不限制；支持跨午夜（如 23:00-06:00）。"""
+    if not window or len(window) < 2:
+        return True
+    start = _parse_hm(window[0])
+    end = _parse_hm(window[1])
+    if start is None or end is None or start == end:
+        return True
+    cur_t = time.localtime(time.time() if now is None else now)
+    cur = cur_t.tm_hour * 60 + cur_t.tm_min
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end
+
+
+def _subs_due(sub: dict, now: float | None = None) -> bool:
+    """该查这条订阅了吗？
+
+    间隔取订阅自己的（0 = 跟全局走）。连续几轮没进展就自动放慢（最多 6 小时一次），
+    一有新进展就回落基准值 —— 没新片的号不用每小时去打扰 JavBus。
+    """
+    now = time.time() if now is None else now
+    sch = _subs_schedule(sub)
+    base = float(sch["interval_min"] or _subs_base_interval_min())
+    stall = max(0, int((sub or {}).get("stall_rounds") or 0))
+    if stall:
+        base = min(base * (2 ** min(stall, 3)), 360.0)
+    last = str((sub or {}).get("last_run") or "")
+    if not last:
+        return True
+    try:
+        last_ts = time.mktime(time.strptime(last[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return True
+    return (now - last_ts) >= base * 60.0
+
+
+def _subs_next_run_at(sub: dict) -> float:
+    """下次检查时间（时间戳），给面板显示「下次检查」。"""
+    sch = _subs_schedule(sub)
+    base = float(sch["interval_min"] or _subs_base_interval_min())
+    stall = max(0, int((sub or {}).get("stall_rounds") or 0))
+    if stall:
+        base = min(base * (2 ** min(stall, 3)), 360.0)
+    last = str((sub or {}).get("last_run") or "")
+    try:
+        last_ts = time.mktime(time.strptime(last[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return time.time()
+    return last_ts + base * 60.0
+
+
+def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
     """查所有启用的订阅：先发现入待办，再从待办里取轮到的那几部提交下载。
 
     分两步是有原因的（都是踩过的坑）：
@@ -2664,31 +2775,63 @@ def run_subscriptions(only: str = "") -> dict:
     results = []
     known = known_codes_now()
     only_key = _resolve_key(data, only) if only else ""
-    for key, sub in list(data.items()):
+    try:
+        max_per_round = max(1, int(get_setting("SUBS_MAX_PER_ROUND") or 4))
+    except Exception:
+        max_per_round = 4
+    total_started = 0
+
+    # 按优先级排：上轮把 budget 用满的降一格，免得高优先级号一直霸占全局名额
+    def _order(item):
+        _, _sub = item
+        pri = _subs_schedule(_sub)["priority"]
+        _budget = max(1, int(_sub.get("max_per_run") or 1))
+        if int(_sub.get("last_started") or 0) >= _budget:
+            pri -= 1
+        return -pri
+
+    for key, sub in sorted(list(data.items()), key=_order):
         if only and key != only_key:
             continue
         if not sub.get("enabled", True):
+            continue
+        # 后台轮询才看「到期没」；手动「立即检查」一律放行
+        if respect_schedule and not _subs_due(sub):
             continue
         budget = max(1, int(sub.get("max_per_run") or 1))
         max_gb = float(sub.get("max_size_gb") or 0)
         filters = subscribe.sub_filters(sub)
         full_series = bool(filters.get("full_series"))
+        sch = _subs_schedule(sub)
+        submit_allowed = _in_window(sch["window"])
         started, skipped = [], []
         error = ""
+        queries = 0                 # 本轮真正消耗的磁力查询次数
+        query_limit = budget * 3    # 额度保护：确定性拒绝不计数
 
         if (sub.get("source") or "javbus") == "javbus":
             # 网络请求放在事务外：抓取可能要十几秒，不能攥着写锁
             disc_kwargs = {"kind": sub.get("kind") or "actor"}
+            try:
+                import inspect
+                _params = inspect.signature(subscribe.discover_javbus).parameters
+            except Exception:
+                _params = {}
             if full_series:
                 try:
-                    import inspect
-                    sig = inspect.signature(subscribe.discover_javbus)
-                    if "full_series" in sig.parameters:
-                        disc_kwargs["full_series"] = True
-                    else:
-                        disc_kwargs["pages"] = 50
+                    backfill_pages = max(1, int(get_setting("SUBS_BACKFILL_PAGES") or 10))
                 except Exception:
+                    backfill_pages = 10
+                if "full_series" in _params:
                     disc_kwargs["full_series"] = True
+                disc_kwargs["pages"] = backfill_pages
+                if "page_start" in _params:
+                    try:
+                        disc_kwargs["page_start"] = max(1, int(sub.get("backfill_page") or 1))
+                    except Exception:
+                        disc_kwargs["page_start"] = 1
+            if "use_cache" in _params:
+                disc_kwargs["use_cache"] = True
             found = asyncio.run(subscribe.discover_javbus(
                 sub.get("id") or key, sub.get("cursor") or "",
                 **disc_kwargs))
@@ -2699,6 +2842,9 @@ def run_subscriptions(only: str = "") -> dict:
                 exc_kw = filters.get("exclude_keywords") or ""
                 kept_items = []
                 for it in found["items"]:
+                    # 去重前置：已归档/已在下载的番号不再写进待办，省得占位
+                    if (it.get("code") or "").upper() in known:
+                        continue
                     ok, why = subscribe.match_item_keywords(
                         it.get("code") or "", it.get("title") or "",
                         include_keywords=inc_kw,
@@ -2707,10 +2853,17 @@ def run_subscriptions(only: str = "") -> dict:
                         kept_items.append(it)
                     else:
                         backlog.remember(todo, key, [it], today)
-                        backlog.mark(todo, key, it["code"], backlog.SKIPPED, why)
+                        backlog.mark(todo, key, it["code"], backlog.SKIPPED, why,
+                                     reason=backlog.REASON_FILTERED)
                 if kept_items:
                     backlog.remember(todo, key, kept_items, today)
             data[key]["cursor"] = found["cursor"]
+            # 断点续扫：全量回填没到底就记下 next_page，下一轮从这里接着翻
+            if full_series and "next_page" in found:
+                try:
+                    data[key]["backfill_page"] = int(found.get("next_page") or 1)
+                except Exception:
+                    data[key]["backfill_page"] = 1
             # 只填了裸 ID 的订阅，补一个能看懂的名字（用户自己起过的不要覆盖）
             if found.get("name") and data[key].get("name") in ("", data[key].get("id")):
                 data[key]["name"] = found["name"]
@@ -2719,11 +2872,16 @@ def run_subscriptions(only: str = "") -> dict:
 
         # 从待办里取候选，凑够 budget 个真正提交的就收手；
         # 队头没磁力只是退避，不占用本轮名额
-        for code in backlog.due(todo, key, budget):
+        for code in (backlog.due(todo, key, budget) if submit_allowed else []):
             if len(started) >= budget:
                 break
+            if total_started >= max_per_round:
+                break
+            if queries >= query_limit:
+                break
             if code in known:
-                backlog.mark(todo, key, code, backlog.QUEUED, "已在归档或下载中")
+                backlog.mark(todo, key, code, backlog.DONE, "已归档或下载中",
+                             reason=backlog.REASON_ARCHIVED)
                 continue
             record = (todo.get(key) or {}).get(code) or {}
             # 关键词过滤双重校验（防止遗留 pending 条目未被过滤）
@@ -2732,7 +2890,8 @@ def run_subscriptions(only: str = "") -> dict:
                 include_keywords=filters.get("include_keywords") or "",
                 exclude_keywords=filters.get("exclude_keywords") or "")
             if not ok:
-                backlog.mark(todo, key, code, backlog.SKIPPED, why)
+                backlog.mark(todo, key, code, backlog.SKIPPED, why,
+                             reason=backlog.REASON_FILTERED)
                 skipped.append({"code": code, "why": why})
                 continue
 
@@ -2745,10 +2904,15 @@ def run_subscriptions(only: str = "") -> dict:
             except Exception:
                 best_kwargs["filters"] = filters
 
+            queries += 1
             item, why = asyncio.run(subscribe.fetch_best(
                 code, max_gb, **best_kwargs))
+            reason = backlog.reason_of(why) if not item else ""
+            if reason in (backlog.REASON_FILTERED, backlog.REASON_SIZE_LIMIT):
+                queries -= 1            # 确定性拒绝不占本轮额度
             if not item:
-                backlog.mark(todo, key, code, backlog.PENDING, why)
+                backlog.mark(todo, key, code, backlog.PENDING, why,
+                             reason=reason, reason_detail=why)
                 skipped.append({"code": code, "why": why})
                 continue
             record = (todo.get(key) or {}).get(code) or {}
@@ -2757,7 +2921,8 @@ def run_subscriptions(only: str = "") -> dict:
                                 "size": int(item.get("size_mb") or 0) * 1024 * 1024,
                                 "screenshots": []})
             if not job_id:
-                backlog.mark(todo, key, code, backlog.PENDING, "任务表里已有同番号任务")
+                backlog.mark(todo, key, code, backlog.PENDING, "任务表里已有同番号任务",
+                             reason=backlog.REASON_DUPLICATE)
                 skipped.append({"code": code, "why": "同番号已在下载"})
                 continue
             # 记下 job_id 与这条磁力：下载失败时靠它放回待办并换下一条候选
@@ -2765,11 +2930,51 @@ def run_subscriptions(only: str = "") -> dict:
                          job_id=job_id)
             backlog.note_tried(todo, key, code, item["magnet"])
             known.add(code)
+            total_started += 1
             started.append({"code": code, "job": job_id, "size_mb": item["size_mb"]})
 
         data[key]["last_run"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         tally = backlog.counts(todo, key)
+        data[key]["last_started"] = len(started)
+        data[key]["last_skipped"] = len(skipped)
+        data[key]["last_pending"] = tally[backlog.PENDING]
         if started:
+            data[key]["stall_rounds"] = 0
+            data[key]["last_progress_at"] = data[key]["last_run"]
+        else:
+            data[key]["stall_rounds"] = int(sub.get("stall_rounds") or 0) + 1
+        if started:
+            last = f"新片 {len(started)} 部，待办 {tally[backlog.PENDING]} 部"
+        elif error:
+            last = error
+        elif skipped:
+            last = f"跳过 {len(skipped)} 部（{'；'.join(s['why'] for s in skipped[:2])}）"
+        elif tally[backlog.PENDING]:
+            last = f"{tally[backlog.PENDING]} 部在等下轮（退避中）"
+        else:
+            last = "没有新片"
+        data[key]["last_result"] = last
+        results.append({"key": key, "kind": sub.get("kind") or "actor",
+                        "id": sub.get("id") or key,
+                        "name": sub.get("name") or key,
+                        "started": started, "skipped": skipped, "pending": tally[backlog.PENDING],
+                        "error": error})
+        # 通知只在后台轮询发，手动「立即检查」不打扰
+        if respect_schedule:
+            try:
+                if started:
+                    notify.subs_new(sub.get("name") or key, len(started),
+                                    "、".join(s["code"] for s in started[:8]))
+                if error:
+                    notify.subs_failed(sub.get("name") or key, error)
+                try:
+                    stuck_n = max(1, int(get_setting("SUBS_STUCK_PENDING") or 5))
+                except Exception:
+                    stuck_n = 5
+                if tally[backlog.PENDING] >= stuck_n and int(data[key].get("stall_rounds") or 0) >= 3:
+                    notify.subs_stuck(sub.get("name") or key, tally[backlog.PENDING], last)
+            except Exception:
+                log.exception("订阅通知发送失败")
             last = f"新片 {len(started)} 部，待办 {tally[backlog.PENDING]} 部"
         elif error:
             last = error
@@ -2803,7 +3008,8 @@ def _run_wishlist(todo: dict, known: set[str], budget: int = 3) -> list[dict]:
         if len(started) >= budget:
             break
         if code in known:
-            backlog.mark(todo, WISH_KEY, code, backlog.QUEUED, "已在归档或下载中")
+            backlog.mark(todo, WISH_KEY, code, backlog.DONE, "已归档或下载中",
+                         reason=backlog.REASON_ARCHIVED)
             continue
         max_gb = float((bucket.get(code) or {}).get("max_size_gb") or 0)
         item, why = asyncio.run(subscribe.fetch_best(
@@ -2872,15 +3078,15 @@ def _subs_loop() -> None:
         try:
             if not scheduling_open():
                 # 恢复后待对账：不自动提交新任务，免得旧状态与真实下载对不上
-                time.sleep(SUBS_INTERVAL)
+                time.sleep(SUBS_TICK)
                 continue
-            res = run_subscriptions()
+            res = run_subscriptions(respect_schedule=True)
             n = sum(len(r.get("started") or []) for r in res.get("results") or [])
             if n:
                 log.info("订阅轮询：新提交 %d 个任务", n)
         except Exception:
             log.exception("订阅轮询出错")
-        time.sleep(SUBS_INTERVAL)
+        time.sleep(SUBS_TICK)
 
 
 def build_cleanup_plan(dry_run: bool = True) -> dict:

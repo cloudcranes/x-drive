@@ -385,6 +385,17 @@
   .subs-filter-row input[type="text"]{width:160px; padding:4px 8px; font-size:11.5px; border-radius:6px;
     border:1px solid var(--line); background:rgba(0,0,0,.6); color:var(--text); font-family:var(--mono)}
   .subs-badges{display:flex; gap:4px; align-items:center; flex-wrap:wrap}
+  /* 订阅状态行：上次检查 / 本轮三计数 / 积压 / 健康徽标 */
+  .subs-status{display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:10.5px;
+    font-family:var(--mono); color:var(--dim)}
+  .subs-status .st{display:inline-block; padding:1px 6px; border-radius:4px;
+    border:1px solid var(--line-soft)}
+  .subs-status .st.ok{color:#4ade80; border-color:rgba(60,200,120,.35)}
+  .subs-status .st.warn{color:#f5b942; border-color:rgba(245,185,66,.4)}
+  .subs-status .st.bad{color:#f87171; border-color:rgba(248,113,113,.4)}
+  .backlog-subfilter{display:flex; gap:6px; align-items:center; margin:4px 0 6px}
+  .backlog-subfilter select{font-size:11px; padding:2px 6px; border-radius:6px;
+    background:rgba(255,255,255,.04); color:var(--text-2); border:1px solid var(--line-soft)}
   .subs-badge{display:inline-block; font-size:10px; padding:1px 6px; border-radius:4px; font-family:var(--mono);
     background:rgba(255,255,255,.06); color:var(--muted); border:1px solid var(--line-soft); white-space:nowrap}
   .subs-badge.cyan{background:rgba(62,186,244,.12); color:var(--cyan); border-color:rgba(62,186,244,.35)}
@@ -1588,9 +1599,14 @@
          卡在哪、也动不了它；后端 /api/subs 已经把每条的「为什么」算好了
          （why 字段是人话），这里只负责把它显示出来并给两个操作入口。 -->
     <div class="meta-h">待办中心 · 没下到的片都在这儿</div>
+    <div class="backlog-subfilter">
+      <span class="hint">按订阅看：</span>
+      <select id="backlog-sub-filter"><option value="">全部订阅</option></select>
+    </div>
     <div class="backlog-groups" id="backlog-groups"></div>
     <div class="panel-actions">
       <span class="hint" id="backlog-hint"></span>
+      <button class="ghost" id="backlog-retry-all" type="button">批量重试待重查</button>
       <button class="ghost" id="backlog-refresh" type="button">刷新待办</button>
     </div>
     <div id="backlog-list"><span class="hint">打开订阅面板后自动列出</span></div>
@@ -4110,6 +4126,23 @@ async function renderSubs() {
     if (sub.max_size_gb) meta.push(`单片≤${sub.max_size_gb}GB`);
     if (sub.last_result) meta.push(sub.last_result);
     row.append(el("span", "meta", meta.join(" · ")));
+    // 状态行：一眼看出这条订阅「上次什么时候查、本轮交了几部、积压多少、健不健康」
+    const stBits = [];
+    if (sub.last_run) stBits.push(`上次 ${String(sub.last_run).replace("T", " ").slice(5, 16)}`);
+    const sch = sub.schedule || {};
+    if (sch.interval_min) stBits.push(`每 ${sch.interval_min} 分钟`);
+    if (Number.isFinite(sub.last_started)) stBits.push(`本轮提交 ${sub.last_started}`);
+    if (sub.last_skipped) stBits.push(`跳过 ${sub.last_skipped}`);
+    if (sub.last_pending) stBits.push(`积压 ${sub.last_pending}`);
+    if (sch.priority) stBits.push(`优先级 ${sch.priority}`);
+    const status = el("div", "subs-status");
+    for (const t of stBits) status.append(el("span", "st", t));
+    const stall = Number(sub.stall_rounds || 0);
+    if (stall >= 3) status.append(el("span", "st bad", `已 ${stall} 轮无新片`));
+    else if (Number(sub.last_started) > 0) status.append(el("span", "st ok", "有新片"));
+    else if (sch.window && sch.window[0] && sch.window[1])
+      status.append(el("span", "st", `时段 ${sch.window[0]}-${sch.window[1]}`));
+    if (stBits.length || status.children.length) row.append(status);
     const f = sub.filters || {};
     const badges = el("div", "subs-badges");
     if (f.full_series) badges.append(el("span", "subs-badge cyan", "完整系列"));
@@ -4132,8 +4165,15 @@ async function renderSubs() {
     run.addEventListener("click", async () => {
       setSubHint("检查中…");
       const res = await subsApi("/api/subs/run", {id: sub.key || sub.id});
-      const n = (res.results || []).reduce((a, x) => a + (x.started || []).length, 0);
-      setSubHint(res.ok ? `新提交 ${n} 个任务` : (res.error || "失败"), res.ok ? "ok" : "err");
+      const rs = res.results || [];
+      const started = rs.flatMap(x => x.started || []);
+      const skipped = rs.flatMap(x => x.skipped || []);
+      let msg = res.ok ? `新提交 ${started.length} 个任务` : (res.error || "失败");
+      if (res.ok && skipped.length) {
+        const why = skipped.slice(0, 2).map(s => `${s.code}：${s.why || ""}`).join("；");
+        msg += `；跳过 ${skipped.length} 条（${why}${skipped.length > 2 ? "…" : ""}）`;
+      }
+      setSubHint(msg, res.ok ? "ok" : "err");
       renderSubs();
       load();
     });
@@ -4192,6 +4232,7 @@ const BACKLOG_GROUP_LABEL = {
   filtered: "筛选不符", active: "进行中", done: "已归档", skipped: "已跳过",
 };
 let backlogGroup = "all";
+let backlogSub = "";
 let backlogCache = null;
 
 function backlogTime(ts) {
@@ -4224,6 +4265,23 @@ function renderBacklog(backlog) {
   }
   backlogCache = backlog;
   const items = backlog.items || [];
+  // 订阅筛选：按 items 里的 sub 键去重生成下拉；默认「全部订阅」，纯前端过滤
+  const subSel = $("backlog-sub-filter");
+  if (subSel) {
+    const subKeys = Array.from(new Set(items.map(it => it.sub || "").filter(Boolean)));
+    subSel.textContent = "";
+    const allOpt = el("option", null, "全部订阅");
+    allOpt.value = "";
+    subSel.append(allOpt);
+    for (const s of subKeys) {
+      const o = el("option", null, s.split(":").slice(-1)[0] || s);
+      o.value = s;
+      subSel.append(o);
+    }
+    if (!subKeys.includes(backlogSub)) backlogSub = "";
+    subSel.value = backlogSub;
+    subSel.onchange = () => { backlogSub = subSel.value || ""; renderBacklog(backlogCache); };
+  }
   const groupOf = it => it.group || (
     it.state === "done" ? "done" :
     it.state === "skipped" ? "skipped" :
@@ -4259,7 +4317,9 @@ function renderBacklog(backlog) {
     }
   }
 
-  const visible = items.filter(it => backlogGroup === "all" || groupOf(it) === backlogGroup);
+  const visible = items.filter(it =>
+    (backlogGroup === "all" || groupOf(it) === backlogGroup)
+    && (!backlogSub || (it.sub || "") === backlogSub));
   if (!visible.length) {
     const msg = items.length
       ? "这个分类下没有待办。"
@@ -4347,6 +4407,31 @@ $("sub-close").addEventListener("click", closeSubs);
 $("backlog-refresh").addEventListener("click", async () => {
   setBacklogHint("刷新中…");
   await renderSubs();
+});
+// 批量重试：把当前可见的「待重查」条目逐条 POST /api/backlog/retry
+const retryAllBtn = $("backlog-retry-all");
+if (retryAllBtn) retryAllBtn.addEventListener("click", async () => {
+  const items = (backlogCache && backlogCache.items) || [];
+  const groupOf = it => it.group || (
+    it.state === "done" ? "done" : it.state === "skipped" ? "skipped"
+    : it.state === "queued" ? "active" : "retry");
+  const pending = items.filter(it =>
+    (groupOf(it) === "retry" || it.state === "pending")
+    && (!backlogSub || (it.sub || "") === backlogSub));
+  if (!pending.length) { setBacklogHint("当前没有待重查的条目", ""); return; }
+  if (!confirm(`批量重试 ${pending.length} 条待重查？`)) return;
+  retryAllBtn.disabled = true;
+  let ok = 0, fail = 0;
+  for (let i = 0; i < pending.length; i++) {
+    setBacklogHint(`批量重试中… ${i + 1}/${pending.length}`);
+    try {
+      const res = await subsApi("/api/backlog/retry", {code: pending[i].code, sub: pending[i].sub || ""});
+      if (res && res.ok) ok++; else fail++;
+    } catch (e) { fail++; }
+  }
+  retryAllBtn.disabled = false;
+  await renderSubs();
+  setBacklogHint(`批量重试完成：提交 ${ok} 条${fail ? `，失败 ${fail} 条` : ""}`, fail ? "err" : "ok");
 });
 let editingSubKey = null;
 

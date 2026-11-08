@@ -68,13 +68,18 @@ def test_missing_magnet_auto_skips_after_three_tries():
     assert backlog.due(data, "s", limit=5) == []
 
 
-def test_filter_rejection_is_not_auto_skipped():
-    """筛选不通过不是「没磁力」：条件以后可能改，条目要留着。"""
+def test_filter_rejection_auto_skips_after_two_tries():
+    """筛选不通过是确定性的：连续两次不满足就自动跳过，等用户改筛选再复活。"""
     data = {}
     backlog.remember(data, "s", [item("G-1", "2020-01-01")], "2026-01-01")
-    for _ in range(4):
-        backlog.mark(data, "s", "G-1", backlog.PENDING, "未满足筛选：6 条非高清")
+    backlog.mark(data, "s", "G-1", backlog.PENDING, "未满足筛选：6 条非高清")
+    assert data["s"]["G-1"]["state"] == backlog.PENDING, "第一次不满足先留着"
+    backlog.mark(data, "s", "G-1", backlog.PENDING, "未满足筛选：6 条非高清")
+    assert data["s"]["G-1"]["state"] == backlog.SKIPPED, "连续两次不满足就自动跳过"
+    # 用户改了筛选条件后，之前被跳过的条目要能复活
+    assert backlog.revive(data, "s") == ["G-1"]
     assert data["s"]["G-1"]["state"] == backlog.PENDING
+    assert data["s"]["G-1"]["tries"] == 0
 
 
 def test_counts_by_state():

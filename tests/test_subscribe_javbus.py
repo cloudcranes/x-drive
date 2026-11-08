@@ -198,3 +198,54 @@ def test_prefix_page_without_matches_keeps_scanning(monkeypatch):
                                                 kind="series", pages=2))
     assert [i["code"] for i in out["items"]] == ["TCHB-067"]
     assert out["seen"] == 1
+
+
+def test_full_series_resumes_from_next_page(monkeypatch):
+    """断点续扫：回填预算没翻到底时记下 next_page，下一轮从那里接着翻。"""
+    calls = []
+
+    async def list_movies(filter_type, sub_id, page=1, client=None):
+        calls.append(page)
+        if page <= 5:
+            return [{"code": f"S-{page}", "date": f"2026-01-{page:02d}"}]
+        return []
+
+    monkeypatch.setattr(javbus, "list_movies", list_movies)
+    # 每轮翻 3 页（>2 才按预算走，不受默认 50 页放大影响），第一轮从第 1 页起
+    out1 = asyncio.run(subscribe.discover_javbus("s_x", "", kind="series",
+                                                 full_series=True, pages=3, page_start=1))
+    assert calls == [1, 2, 3]
+    assert out1["exhausted"] is False
+    assert out1["next_page"] == 4
+    # 第二轮从 next_page 接着翻，不再重扫第 1~3 页
+    calls.clear()
+    out2 = asyncio.run(subscribe.discover_javbus("s_x", "", kind="series",
+                                                 full_series=True, pages=3,
+                                                 page_start=out1["next_page"]))
+    assert calls == [4, 5, 6]
+    assert out2["exhausted"] is True
+    assert out2["next_page"] == 1
+
+
+def test_prefix_cache_hits_without_network(monkeypatch):
+    """前缀缓存：24h 内同一「前缀+页」不再打网络。"""
+    subscribe.clear_prefix_cache()
+    calls = [];
+
+    async def search(keyword, page=1, client=None):
+        calls.append((keyword, page))
+        if page == 1:
+            return [{"code": "TCHB-067", "date": "2026-05-28"}]
+        return []
+
+    monkeypatch.setattr(javbus, "search", search)
+    asyncio.run(subscribe.discover_javbus("TCHB", "2026-01-01", kind="series",
+                                          pages=2, use_cache=True))
+    first = len(calls)
+    assert first >= 1
+    # 第二次相同请求：页 1 命中缓存，不再调用 search 的第 1 页
+    calls.clear()
+    asyncio.run(subscribe.discover_javbus("TCHB", "2026-01-01", kind="series",
+                                          pages=2, use_cache=True))
+    assert (("TCHB", 1) not in calls), calls
+    subscribe.clear_prefix_cache()

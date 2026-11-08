@@ -38,6 +38,30 @@ SETTINGS_SPEC: dict[str, dict] = {
                         "label": "同时执行任务数",
                         "note": "全局并发上限：所有来源（订阅/手动/恢复）合计，"
                                 "默认 1，一条落地结束后自动开始下一条"},
+    # ── 调度：订阅
+    #    以前订阅只有环境变量 SUBS_INTERVAL（秒），改一次要改 .env 重启。
+    #    现在收进设置，单位改成分钟，改完下一次轮询就生效；
+    #    订阅自己也可以在「设置」里覆盖间隔/时段/优先级（0 = 跟全局）。
+    #    键名带 _MIN：老的 SUBS_INTERVAL 环境变量单位是秒，两个不能同名，
+    #    否则老 .env 里的 3600 会被当成 3600 分钟。
+    "SUBS_INTERVAL_MIN": {"type": "float", "default": 60.0, "group": "调度",
+                          "label": "订阅检查间隔 (分钟)",
+                          "note": "所有订阅默认多久查一次；单个订阅可在订阅设置里覆盖。"
+                                  "连续几轮没进展会自动放慢（最多 6 小时一次），有新片则回到这个值"},
+    "SUBS_MAX_PER_ROUND": {"type": "int", "default": 4, "group": "调度",
+                           "label": "每轮最多提交任务数",
+                           "note": "一轮里所有订阅合计能提交多少个任务；"
+                                   "按订阅优先级分配，轮转着来，谁都别饿死"},
+    "SUBS_BACKFILL_PAGES": {"type": "int", "default": 10, "group": "调度",
+                            "label": "每轮回填翻页数",
+                            "note": "「完整系列」每轮翻多少页往回补；翻到底就停。"
+                                    "翻得少不阻塞别的订阅，翻完会自动记住进度"},
+    "SUBS_EXTRA_CANDIDATES": {"type": "int", "default": 5, "group": "调度",
+                              "label": "待办候选余量",
+                              "note": "队头没磁力时多备几个候选接着往后试"},
+    "SUBS_STUCK_PENDING": {"type": "int", "default": 5, "group": "调度",
+                           "label": "卡住提醒阈值",
+                           "note": "待办积压超过这个数且连续几轮没进展就提醒一次"},
     # ── 刮削
     "SCRAPE": {"type": "bool", "default": True, "group": "刮削",
                "label": "刮削元数据", "note": "关掉就只传视频不生成 NFO/封面"},

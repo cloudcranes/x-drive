@@ -273,9 +273,38 @@ async def fetch(client: httpx.AsyncClient, url: str, timeout: float = TIMEOUT) -
         return None
 
 
+# 前缀搜索缓存：前缀订阅每轮都会从第 1 页重搜「前缀-」，同一前缀 24 小时内结果基本不变，
+# 缓存住省掉重复的网络请求（按「前缀+页」做键，命中即返回，TTL 过期自然失效）。
+PREFIX_CACHE_TTL = 86400.0
+_PREFIX_CACHE: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+
+
+def _prefix_cache_get(sub_id: str, page: int) -> list[dict] | None:
+    key = ((sub_id or "").upper(), int(page))
+    hit = _PREFIX_CACHE.get(key)
+    if not hit:
+        return None
+    ts, data = hit
+    if time.time() - ts > PREFIX_CACHE_TTL:
+        _PREFIX_CACHE.pop(key, None)
+        return None
+    return data
+
+
+def _prefix_cache_put(sub_id: str, page: int, data: list[dict]) -> None:
+    _PREFIX_CACHE[((sub_id or "").upper(), int(page))] = (time.time(), data)
+
+
+def clear_prefix_cache() -> None:
+    """清空前缀搜索缓存（测试或手动刷新时用）。"""
+    _PREFIX_CACHE.clear()
+
+
+
 async def discover_javbus(sub_id: str, cursor: str, client: httpx.AsyncClient | None = None,
                           kind: str = "actor", pages: int = 2,
-                          full_series: bool = False) -> dict:
+                          full_series: bool = False, page_start: int = 1,
+                          use_cache: bool = False) -> dict:
     """只做发现：把游标之后的**全部**作品列出来，不查磁力、不下判断。
 
     发现与提交分开才有得商量：发现是「这一页有什么」，提交是「这轮下几个」。
@@ -286,26 +315,39 @@ async def discover_javbus(sub_id: str, cursor: str, client: httpx.AsyncClient | 
     没走到边界就不动游标，下一轮接着往回翻，靠待办表去重。
 
     当 full_series 为 True 时：支持全量历史回填，翻页深度自动扩展至翻到底或上限（默认 50 页）。
+    page_start 用于**断点续扫**：上一轮回填没翻到底就记下 next_page，本轮从那里接着翻，
+    不必每轮都从第 1 页重扫（长系列不会把其它订阅卡住）。use_cache 只对前缀搜索生效：
+    24 小时内同一「前缀+页」直接命中缓存，不打网络。
     """
     filter_type = "star" if kind == "actor" else "series"
     # 番号前缀不是站内系列 ID：系列筛选会 404，改用搜索接口按「前缀-」过滤
     prefix_mode = kind == "series" and looks_like_series_prefix(sub_id)
+    page_start = max(1, int(page_start or 1))
     result = {"items": [], "cursor": cursor, "error": "", "seen": 0, "pages_done": 0,
-              "name": "", "caught_up": False}
-    effective_pages = 50 if (full_series and pages <= 2) else max(1, pages)
+              "name": "", "caught_up": False, "next_page": 1, "exhausted": False}
+    effective_pages = (50 if (full_series and pages <= 2 and page_start == 1)
+                       else max(1, pages))
     try:
         seen: dict[str, dict] = {}
         caught_up = (cursor == "" and not full_series)  # 首次追新：一页够定基线；全量：必须到底
         oldest = ""
-        for page in range(1, effective_pages + 1):
+        last_page = page_start - 1
+        for page in range(page_start, page_start + effective_pages):
+            last_page = page
             if prefix_mode:
-                raw = await javbus.search(sub_id, page=page, client=client)
+                raw = None
+                if use_cache:
+                    raw = _prefix_cache_get(sub_id, page)
+                if raw is None:
+                    raw = await javbus.search(sub_id, page=page, client=client)
+                    if use_cache:
+                        _prefix_cache_put(sub_id, page, raw)
                 batch = [it for it in raw
                          if (it.get("code") or "").upper().startswith(sub_id.upper() + "-")]
             else:
                 batch = await javbus.list_movies(filter_type, sub_id, page=page, client=client)
             if not batch:
-                if prefix_mode and page < effective_pages and raw:
+                if prefix_mode and page < page_start + effective_pages - 1 and raw:
                     continue                   # 这一页没命中前缀，继续往后翻
                 caught_up = True               # 翻到底了
                 break
@@ -328,6 +370,12 @@ async def discover_javbus(sub_id: str, cursor: str, client: httpx.AsyncClient | 
                 break
         result["items"] = sorted(seen.values(), key=lambda x: (x["date"], x["code"]))
         result["caught_up"] = caught_up
+        result["exhausted"] = caught_up
+        # 断点续扫：全量回填没翻到底就记住下一页；追新/已到底的下一轮从第 1 页起
+        if full_series and not caught_up:
+            result["next_page"] = last_page + 1
+        else:
+            result["next_page"] = 1
         dates = [it["date"] for it in result["items"] if it.get("date")]
         # 追上了才前移游标；没追上就保持原值，下一轮接着往回翻
         result["cursor"] = (max(dates) if (caught_up and dates) else "") or cursor

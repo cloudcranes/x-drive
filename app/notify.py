@@ -117,6 +117,31 @@ def daily_summary(text: str, day: str) -> bool:
     return notify("daily", day, f"📊 <b>每日汇总</b>\n{text}")
 
 
+# ── 订阅事件：以前订阅全程静默，只有任务级与每日汇总，出问题也只能翻面板才看得见
+
+
+def subs_new(sub_name: str, count: int = 0, codes: str = "") -> bool:
+    """订阅发现了新作品并已提交下载。"""
+    body = f"🆕 <b>{_esc(sub_name)}</b> 新增 {int(count or 0)} 部"
+    if codes:
+        body += f"\n{_esc(str(codes)[:300])}"
+    return notify("subs_new", sub_name, body)
+
+
+def subs_stuck(sub_name: str, pending: int = 0, note: str = "") -> bool:
+    """订阅卡住：待办积压且连续几轮没进展。"""
+    body = (f"🕒 <b>{_esc(sub_name)}</b> 待办积压 {int(pending or 0)} 部，连续几轮没进展")
+    if note:
+        body += f"\n{_esc(str(note)[:200])}"
+    return notify("subs_stuck", sub_name, body)
+
+
+def subs_failed(sub_name: str, error: str) -> bool:
+    """订阅发现环节报错（数据源挂了、ID 写错等）。"""
+    return notify("subs_failed", sub_name,
+                  f"❌ <b>{_esc(sub_name)}</b> 订阅检查失败\n{_esc(str(error)[:300])}")
+
+
 def xlp_auth_broken(reason: str) -> bool:
     """迅雷云盘登录失效：续期失败或 token 过期。
 
