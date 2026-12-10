@@ -141,15 +141,13 @@ bash scripts/verify.sh        # 需在有 docker 权限的账号下运行
 | `DISK_RESERVE_GB` | 磁盘闸门：永远预留不参与分配的空间，默认 5 |
 | `DISK_CHECK_INTERVAL` | 排队任务复查空间的间隔（秒），默认 30 |
 | `DISK_QUEUE_TIMEOUT` | 排队最久等多久（秒），0 = 一直等 |
-| `STORAGE_BACKEND` | 固定为 `clouddrive2`；仅支持 CloudDrive2 |
-| `STORAGE_ROOT` | CD2 云盘内的虚拟归档路径，默认 `X-Drive` |
+| `STORAGE_ROOT` | CD2 云盘内的虚拟归档路径，默认 `X-Drive`（存储后端固定 `clouddrive2`，不再单独配置） |
 | `CD2_URL` / `CD2_USER` / `CD2_PASSWORD` | CD2 gRPC 地址与账号；网页设置优先，密码不回显 |
 | `RETRIES` / `RETRY_BASE_DELAY` | 失败重试次数与首次退避（指数增长，封顶 60s）；按失败性质分级：网络给满次数、死种只给一次且退避 ×6、配额留待办等明天、配置错立刻报 |
 | `SUBS_INTERVAL` | 老变量，订阅轮询间隔（**秒**），默认 3600，最小 300。已被 `SUBS_INTERVAL_MIN` 取代，仅作回落用：网页里没设过 `SUBS_INTERVAL_MIN` 时才用它 |
 | `SUBS_INTERVAL_MIN` | 订阅检查间隔（**分钟**），默认 60。网页「设置」优先，未设置才回落 `SUBS_INTERVAL`（秒）。注意与上面那个单位不同，两者不能同名 |
 | `SUBS_MAX_PER_ROUND` | 一轮里所有订阅合计最多提交几个任务，默认 4；按订阅优先级分配，轮转着来防饿死 |
 | `SUBS_BACKFILL_PAGES` | 「全系列」每轮回填扫几页，默认 10；翻不到底会记住 `backfill_page`，下轮接着扫（断点续扫），前缀订阅的搜索结果 24 小时内走缓存 |
-| `SUBS_EXTRA_CANDIDATES` | 待办候选池额外条数，默认 5 |
 | `SUBS_STUCK_PENDING` | 待办积压多少条算停滞，默认 5 |
 | `CLEANUP_MAX_GB` | 归档回收：总容量上限，0 = 关闭（默认关） |
 | `CLEANUP_KEEP_RECENT` | 归档回收：永远保留最近几个，默认 10 |
@@ -465,7 +463,7 @@ CODE-001/
 | `schedule.priority` | 数字大的先跑，名额紧张时按它分配 |
 
 全局几个开关（`SUBS_INTERVAL_MIN` / `SUBS_MAX_PER_ROUND` / `SUBS_BACKFILL_PAGES` /
-`SUBS_EXTRA_CANDIDATES` / `SUBS_STUCK_PENDING`）在网页「设置」里改，存进 `state.settings`，
+`SUBS_STUCK_PENDING`）在网页「设置」里改，存进 `state.settings`，
 也认同名环境变量，网页优先。
 
 ### 待办中心与愿望单
@@ -508,7 +506,6 @@ CODE-001/
 候选规则是**先过滤再排序**：体积上限、已试过的 infohash 先剔掉，再从剩下的里
 按「有字幕 → 高清 → 体积大」挑。首选超限就整部放弃是以前的 bug。
 同一番号最多换 3 条候选（`backlog.MAX_TRIES`），按 infohash 记，避免反复撞同一条死种。
-候选池还能多备几条备用，条数由 `SUBS_EXTRA_CANDIDATES` 调（默认 5）。
 
 订阅面板会顺带列出「看得出你常看」的演员/系列（按已归档元数据统计），
 有 javdb ID 的可一键订阅，解析不到时可手填 ID/链接（填过即缓存）；

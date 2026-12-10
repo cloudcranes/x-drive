@@ -56,9 +56,6 @@ SETTINGS_SPEC: dict[str, dict] = {
                             "label": "每轮回填翻页数",
                             "note": "「完整系列」每轮翻多少页往回补；翻到底就停。"
                                     "翻得少不阻塞别的订阅，翻完会自动记住进度"},
-    "SUBS_EXTRA_CANDIDATES": {"type": "int", "default": 5, "group": "调度",
-                              "label": "待办候选余量",
-                              "note": "队头没磁力时多备几个候选接着往后试"},
     "SUBS_STUCK_PENDING": {"type": "int", "default": 5, "group": "调度",
                            "label": "卡住提醒阈值",
                            "note": "待办积压超过这个数且连续几轮没进展就提醒一次"},
@@ -185,10 +182,6 @@ SETTINGS_SPEC: dict[str, dict] = {
                              "label": "分块下载并发数",
                              "note": "下载整片时同时拉几段。默认 4；调大更快但可能"
                                      "触发迅雷 CDN 限流（503）"},
-    "STORAGE_BACKEND": {"type": "str", "default": "clouddrive2", "group": "存储",
-                        "label": "存储后端",
-                        "choices": ["clouddrive2"],
-                        "note": "仅支持 CloudDrive2；地址与账号可在下方配置"},
     "STORAGE_ROOT": {"type": "str", "default": "", "group": "存储",
                      "label": "归档根目录（兜底）",
                      "note": "**一般不用填**：留空 = 跟随上面的「归档根目录」（云添加目标）。"
@@ -223,6 +216,36 @@ SETTINGS_SPEC: dict[str, dict] = {
                             "label": "链接模板",
                             "note": "配合 static 之外的自建浏览页，{path} 会被替换成 URL 编码后的路径"},
 }
+
+# ── 展示分层：不改 group（页面仍按 4 个 tab 分），只决定每项在 tab 里怎么摆。
+#    key      = 首屏关键参数，让用户一眼就能设；
+#    advanced = 折叠进「更多设置」，默认值够用、少数人需要改时才展开；
+#    auto     = 系统按默认/环境自动决定，再折进「系统参数（一般不用改）」。
+#    snapshot() 里 **spec 会把 tier 一起透传给前端，前端零数据改造即可分层。
+TIER_KEY = {
+    "MAX_ACTIVE_JOBS", "SUBS_INTERVAL_MIN", "SCRAPE",
+    "CLOUD_INGEST", "CLOUD_INBOX", "CLOUD_DEST",
+    "CD2_URL", "CD2_USER", "CD2_PASSWORD",
+}
+TIER_ADVANCED = {
+    "SUBS_MAX_PER_ROUND", "SUBS_BACKFILL_PAGES", "SUBS_STUCK_PENDING",
+    "SCRAPE_NFO", "SCRAPE_POSTER", "CLEANUP_MAX_GB", "CLEANUP_KEEP_RECENT",
+    "METATUBE_URL", "METATUBE_TOKEN", "JAVBUS_BASE", "META_USE_JAVBUS",
+    "AUTO_CLEAN_SOURCE", "FASTFETCH_CONCURRENCY",
+    "CD2_TLS", "CD2_CA_FILE", "CD2_LINK_MODE",
+}
+DEFAULT_TIER = "auto"
+for _tier_key, _tier_spec in SETTINGS_SPEC.items():
+    if _tier_key in TIER_KEY:
+        _tier_spec["tier"] = "key"
+    elif _tier_key in TIER_ADVANCED:
+        _tier_spec["tier"] = "advanced"
+    else:
+        _tier_spec.setdefault("tier", DEFAULT_TIER)
+# 拼错 key 名会让某一项悄悄落到 auto —— 起服务前就炸掉，别等用户找不到入口。
+_unknown_tier = (TIER_KEY | TIER_ADVANCED) - set(SETTINGS_SPEC)
+if _unknown_tier:
+    raise RuntimeError(f"tier 分层里有未知设置键：{sorted(_unknown_tier)}")
 
 # 设置键在 state 表里的名字
 SETTINGS_KEY = "settings"
@@ -348,8 +371,6 @@ class Settings:
         try:
             coerced = _coerce(spec["type"], value)
         except (TypeError, ValueError):
-            return False
-        if key == "STORAGE_BACKEND" and coerced != "clouddrive2":
             return False
         try:
             data = self._store.state_get(SETTINGS_KEY)

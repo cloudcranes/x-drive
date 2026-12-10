@@ -631,7 +631,7 @@ def test_home_settings_show_image_cache_row():
     js = script(html())
     assert "function imageCacheRow()" in js
     assert 'subsApi("/api/images/clear", {confirm: true})' in js
-    assert 'if (group === "数据源") pane.append(imageCacheRow());' in js
+    assert 'if (group === "内容") pane.append(imageCacheRow());' in js
     assert "function mbText(" in js
 
 

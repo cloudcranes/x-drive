@@ -1,6 +1,6 @@
 """可热更新参数（settings）：读取优先级、类型转换、缓存、写库、快照来源标注。
 
-对应「设置界面」的核心机制：17 项运行时参数从模块常量迁到 state 表的
+对应「设置界面」的核心机制：运行时参数从模块常量迁到 state 表的
 settings 键，get_setting / Settings.get 统一访问，网页保存后立即生效。
 全部离线：store 用 tmp_path，环境变量用 monkeypatch，不碰真实 /data。
 """
@@ -199,13 +199,14 @@ def test_web_set_settings_wiring(tmp_path, monkeypatch):
 # ─────────────────────────────────────────── 存储后端（新增分组）
 
 def test_storage_group_present(tmp_path, monkeypatch):
-    for key in ("STORAGE_BACKEND", "CD2_URL", "CD2_PASSWORD", "CD2_LINK_MODE"):
+    for key in ("CD2_URL", "CD2_PASSWORD", "CD2_LINK_MODE"):
         assert key in settings_mod.SETTINGS_SPEC, f"{key} 没进设置表"
         assert settings_mod.SETTINGS_SPEC[key]["group"] == "存储"
     snap = _s(tmp_path).snapshot()
-    assert snap["STORAGE_BACKEND"]["value"] == "clouddrive2"
-    assert snap["STORAGE_BACKEND"]["choices"] == ["clouddrive2"]
     assert snap["CD2_LINK_MODE"]["choices"] == ["none", "static", "download-url", "template"]
+    # 单后端页：STORAGE_BACKEND 已作为死配置删除，不该再出现在设置表里
+    assert "STORAGE_BACKEND" not in settings_mod.SETTINGS_SPEC
+    assert "SUBS_EXTRA_CANDIDATES" not in settings_mod.SETTINGS_SPEC
 
 
 def test_storage_secrets_are_never_echoed(tmp_path, monkeypatch):
@@ -219,11 +220,11 @@ def test_storage_secrets_are_never_echoed(tmp_path, monkeypatch):
     assert "s3cret" not in str(snap) and "hunter2" not in str(snap)
 
 
-def test_storage_backend_roundtrip(tmp_path, monkeypatch):
+def test_settings_roundtrip(tmp_path, monkeypatch):
     inst = _s(tmp_path)
-    assert inst.set("STORAGE_BACKEND", "clouddrive2") is True
-    assert inst.get("STORAGE_BACKEND") == "clouddrive2"
-    assert inst.explicit("STORAGE_BACKEND") == (True, "clouddrive2")
+    assert inst.set("CD2_LINK_MODE", "static") is True
+    assert inst.get("CD2_LINK_MODE") == "static"
+    assert inst.explicit("CD2_LINK_MODE") == (True, "static")
     # 非法类型不该被写进去
     assert inst.set("CD2_CHUNK_MB", "太宽") is False
 
@@ -231,10 +232,22 @@ def test_storage_backend_roundtrip(tmp_path, monkeypatch):
 def test_storage_specs_declare_owning_backend():
     """每项存储参数标了它属于哪个后端：界面据此裁剪，别让两套参数混在一起。"""
     spec = settings_mod.SETTINGS_SPEC
-    assert "only" not in spec["STORAGE_BACKEND"] and "only" not in spec["STORAGE_ROOT"]
+    assert "only" not in spec["STORAGE_ROOT"]
     assert not any(key.startswith("OPENLIST_") for key in spec)
     for key in ("CD2_URL", "CD2_PASSWORD", "CD2_LINK_MODE", "SHARE_LINK_TEMPLATE"):
         assert spec[key]["only"] == "clouddrive2"
     # 快照要透传，前端才拿得到
     snap = _s(__import__("pathlib").Path("/tmp/xd-scope-test")).snapshot()
     assert snap["CD2_URL"]["only"] == "clouddrive2"
+
+
+def test_every_setting_has_tier():
+    """每个设置项都带 tier（key/advanced/auto）：前端据此分首屏/折叠，缺了就退化成 auto。"""
+    tiers = {spec.get("tier") for spec in settings_mod.SETTINGS_SPEC.values()}
+    assert tiers <= {"key", "advanced", "auto"}, f"非法 tier：{tiers}"
+    assert tiers == {"key", "advanced", "auto"}, "三档都要有实际项"
+    snap = _s(__import__("pathlib").Path("/tmp/xd-tier-test")).snapshot()
+    assert all("tier" in it for it in snap.values()), "快照要把 tier 透传给前端"
+    assert snap["CD2_URL"]["tier"] == "key"
+    assert snap["CD2_TLS"]["tier"] == "advanced"
+    assert snap["CLOUD_POLL"]["tier"] == "auto"

@@ -838,3 +838,40 @@ def test_add_series_prefix_keeps_prefix_key(tmp_path, monkeypatch):
     assert out["sub"]["id"] == "TCHB"
     assert out["sub"]["key"] == "javbus:series:TCHB"
     assert out["sub"]["name"] == "TCHB"
+
+
+# ---------------------------------------------------------------- 手动选源（待办里自己挑磁力）
+
+def test_backlog_pick_submits_chosen_magnet(tmp_path, monkeypatch):
+    """用户在待办里挑了一条磁力：直接按这条提交，记成进行中，别再去自动筛选。"""
+    bl, web = _iso_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "start_job", lambda *a, **k: "j7")
+    todo = {"javbus:actor:w5a": {
+        "AAA-1": {"date": "", "state": bl.PENDING, "tries": 3,
+                  "next_at": time.time() + 86400, "title": "待查", "note": "还没有磁力"}}}
+    web.subs_save({"javbus:actor:w5a": {"id": "w5a"}}, todo)
+    magnet = "magnet:?xt=urn:btih:" + "c" * 40
+    out = web.backlog_pick("AAA-1", magnet=magnet, size_mb=1234)
+    assert out["ok"] is True and out["started"] is True and out["job"] == "j7"
+    item = web.backlog_load()["javbus:actor:w5a"]["AAA-1"]
+    assert item["state"] == bl.QUEUED and item["job_id"] == "j7"
+    assert "手动选源" in item["note"]
+
+
+def test_backlog_pick_rejects_bad_input(tmp_path, monkeypatch):
+    """番号不在待办里、或没给磁力链，都要明确报错而不是静默。"""
+    bl, web = _iso_env(tmp_path, monkeypatch)
+    web.subs_save({}, {"javbus:actor:w5a": {"AAA-1": {"state": bl.PENDING, "tries": 0, "next_at": 0}}})
+    assert web.backlog_pick("NOPE-1", magnet="magnet:?xt=urn:btih:" + "d" * 40)["ok"] is False
+    assert web.backlog_pick("AAA-1", magnet="")["ok"] is False
+    assert web.backlog_pick("AAA-1", magnet="http://x")["ok"] is False
+
+
+def test_backlog_pick_marks_archived_as_done(tmp_path, monkeypatch):
+    """这条已经归档过了：别重复提交，顺手把待办记成完成。"""
+    bl, web = _iso_env(tmp_path, monkeypatch)
+    core.save_state(web.STATE, {"AAA-9": {"path": "/x"}})
+    web.subs_save({}, {"javbus:actor:w5a": {"AAA-9": {"state": bl.PENDING, "tries": 0, "next_at": 0}}})
+    out = web.backlog_pick("AAA-9", magnet="magnet:?xt=urn:btih:" + "e" * 40)
+    assert out["ok"] is True and out["started"] is False
+    assert web.backlog_load()["javbus:actor:w5a"]["AAA-9"]["state"] == bl.DONE

@@ -11,6 +11,27 @@
   <style>
     body { background:#07090e; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif; }
     .glass-nav { background:rgba(11,15,25,.88); backdrop-filter:blur(16px); border-bottom:1px solid rgba(255,255,255,.08); }
+    /* ── 悬浮胶囊顶栏 ───────────────────────────── */
+    html { scroll-padding-top: 96px; }
+    .nav-capsule {
+      background: linear-gradient(180deg, rgba(17,24,39,.92), rgba(9,13,22,.86));
+      backdrop-filter: blur(20px) saturate(1.25);
+      border: 1px solid rgba(255,255,255,.08);
+      box-shadow: 0 12px 34px -12px rgba(0,0,0,.85), inset 0 1px 0 rgba(255,255,255,.06);
+      transition: box-shadow .3s ease, border-color .3s ease;
+    }
+    .nav-capsule:hover { border-color: rgba(56,189,248,.22); }
+    .nav-scroll { scrollbar-width: none; -ms-overflow-style: none; }
+    .nav-scroll::-webkit-scrollbar { display: none; }
+    .nav-pill { border: 1px solid transparent; transition: background .18s ease, color .18s ease, box-shadow .18s ease, border-color .18s ease; }
+    .nav-pill-active {
+      color: #e0f2fe;
+      background: linear-gradient(135deg, rgba(56,189,248,.20), rgba(99,102,241,.20));
+      border-color: rgba(56,189,248,.38);
+      box-shadow: 0 0 18px rgba(56,189,248,.20), inset 0 1px 0 rgba(255,255,255,.08);
+    }
+    .nav-logo-ring { box-shadow: 0 0 0 1px rgba(56,189,248,.35), 0 6px 18px -4px rgba(56,189,248,.55); }
+    .nav-icobtn { transition: background .18s ease, color .18s ease, border-color .18s ease; }
     .card-dark { background:#0c101a; border:1px solid rgba(255,255,255,.06); }
     .poster-hover:hover { transform:translateY(-4px); box-shadow:0 16px 32px -8px rgba(0,0,0,.8), 0 0 18px rgba(56,189,248,.2); border-color:rgba(56,189,248,.4); }
     .row-hover:hover { background:#111827; }
@@ -31,44 +52,54 @@
 <body class="min-h-screen">
 <div id="app" class="min-h-screen flex flex-col">
 
-  <!-- ── 顶栏 ─────────────────────────────────────────── -->
-  <header class="glass-nav sticky top-0 z-50 px-4 md:px-6 py-3 flex items-center justify-between gap-3">
-    <div class="flex items-center gap-6 min-w-0">
-      <div class="flex items-center gap-3 cursor-pointer shrink-0" @click="go('library')">
-        <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center font-bold text-white shadow-lg shadow-sky-500/20">X</div>
-        <span class="text-base md:text-lg font-bold tracking-wider text-slate-100 hidden sm:inline">X-MEDIA <span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-950/80 text-sky-400 border border-sky-800/60 font-mono">HUB</span></span>
+  <!-- ── 顶栏（悬浮胶囊）─────────────────────────────── -->
+  <header class="fixed top-0 inset-x-0 z-50 px-3 md:px-6 pt-3">
+    <div class="nav-capsule mx-auto max-w-[1400px] rounded-2xl md:rounded-full flex items-center gap-2 md:gap-3 pl-2.5 pr-2 py-2 md:pl-4 md:pr-2.5">
+      <!-- 品牌 -->
+      <div class="flex items-center gap-2.5 cursor-pointer shrink-0 group" @click="go('library')">
+        <div class="nav-logo-ring w-9 h-9 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center font-bold text-white text-sm">X</div>
+        <div class="hidden md:flex flex-col leading-none">
+          <span class="text-sm font-bold tracking-wider text-slate-100">X-MEDIA</span>
+          <span class="text-[9px] tracking-[.28em] text-sky-500/80 font-mono mt-0.5">HUB</span>
+        </div>
       </div>
-      <nav class="flex items-center gap-1 overflow-x-auto">
+
+      <div class="hidden md:block w-px h-6 bg-white/10 shrink-0"></div>
+
+      <!-- 主导航 -->
+      <nav class="nav-scroll flex items-center gap-1 overflow-x-auto flex-1 min-w-0">
         <button v-for="p in pages" :key="p.id" @click="go(p.id)"
-          :class="['px-3 py-1.5 rounded-lg text-xs md:text-sm font-medium transition-all flex items-center gap-1.5 border border-transparent whitespace-nowrap',
-                   page === p.id ? 'tab-active' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40']">
-          <span>{{ p.icon }}</span><span>{{ p.name }}</span>
-          <span v-if="p.badge" class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-mono">{{ p.badge }}</span>
+          :class="['nav-pill px-2.5 md:px-3.5 py-1.5 rounded-full text-xs md:text-sm font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0',
+                   page === p.id ? 'nav-pill-active' : 'text-slate-400 hover:text-slate-100 hover:bg-white/5']">
+          <span class="text-sm leading-none">{{ p.icon }}</span>
+          <span>{{ p.name }}</span>
+          <span v-if="p.badge" class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800/80 text-slate-400 font-mono leading-none">{{ p.badge }}</span>
         </button>
       </nav>
-    </div>
-    <div class="flex items-center gap-3 shrink-0">
-      <!-- 手机搜索入口：桌面搜索框 hidden sm:block，手机用按钮弹全屏搜索层 -->
-      <button @click="mSearch = true" class="sm:hidden w-9 h-9 rounded-lg bg-slate-800/80 border border-slate-700/60 text-slate-300 flex items-center justify-center" aria-label="搜索">🔍</button>
-      <div class="relative hidden sm:block w-56 md:w-72">
-        <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">🔍</span>
-        <input v-model="q" type="text" placeholder="搜索番号 / 标题 / 演员"
-          class="w-full pl-9 pr-7 py-1.5 bg-slate-900/90 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500">
-        <span v-if="q" @click="q=''" class="absolute inset-y-0 right-0 pr-2 flex items-center cursor-pointer text-slate-500 hover:text-slate-300">✕</span>
+
+      <!-- 右侧操作区 -->
+      <div class="flex items-center gap-1.5 md:gap-2 shrink-0">
+        <button @click="mSearch = true" class="sm:hidden nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 border border-slate-700/60 text-slate-300 flex items-center justify-center" aria-label="搜索">🔍</button>
+        <div class="relative hidden sm:block w-44 md:w-64">
+          <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500 text-xs">🔍</span>
+          <input v-model="q" type="text" placeholder="搜索番号 / 标题 / 演员"
+            class="w-full pl-8 pr-6 py-1.5 bg-slate-900/80 border border-slate-800 rounded-full text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/30 transition">
+          <span v-if="q" @click="q=''" class="absolute inset-y-0 right-0 pr-2.5 flex items-center cursor-pointer text-slate-500 hover:text-slate-300 text-xs">✕</span>
+        </div>
+        <button @click="togglePrivacy" :class="['nav-icobtn w-9 h-9 rounded-full border flex items-center justify-center text-xs',
+                 privacyCovers ? 'bg-sky-950/60 border-sky-800/60 text-sky-400' : 'bg-slate-800/70 border-slate-700/60 text-slate-400 hover:bg-slate-700/70']"
+          :title="privacyCovers ? '封面已打码，点击取消' : '封面未打码，点击开启'" id="privacy-toggle">🫥</button>
+        <div :class="['hidden sm:flex items-center gap-1.5 text-[10px] font-mono px-2.5 h-9 rounded-full border',
+                     online ? 'text-emerald-400 bg-emerald-950/30 border-emerald-900/50' : 'text-rose-400 bg-rose-950/30 border-rose-900/50']">
+          <span :class="['w-1.5 h-1.5 rounded-full', online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500']"></span>
+          <span>{{ online ? 'ONLINE' : 'OFFLINE' }}</span>
+        </div>
+        <button @click="reload" class="nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 hover:bg-slate-700/70 border border-slate-700/60 text-slate-300 flex items-center justify-center text-sm" title="刷新数据">⟳</button>
       </div>
-      <button @click="togglePrivacy" :class="['px-2.5 py-1.5 rounded-lg text-xs border transition-colors',
-               privacyCovers ? 'bg-sky-950/60 border-sky-800/60 text-sky-400' : 'bg-slate-800 border-slate-700/60 text-slate-400 hover:bg-slate-700']"
-        :title="privacyCovers ? '封面已打码，点击取消' : '封面未打码，点击开启'" id="privacy-toggle">🫥</button>
-      <div :class="['flex items-center gap-2 text-[10px] md:text-xs font-mono px-2.5 py-1.5 rounded-lg border',
-                   online ? 'text-emerald-400 bg-emerald-950/40 border-emerald-900/60' : 'text-rose-400 bg-rose-950/40 border-rose-900/60']">
-        <span :class="['w-2 h-2 rounded-full', online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500']"></span>
-        <span>{{ online ? 'ONLINE' : 'OFFLINE' }}</span>
-      </div>
-      <button @click="reload" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs" title="刷新数据">⟳</button>
     </div>
   </header>
 
-  <main class="flex-1 w-full mx-auto max-w-7xl p-4 md:p-6">
+  <main class="flex-1 w-full mx-auto max-w-7xl px-4 md:px-6 pb-6 pt-[84px] md:pt-[92px]">
     <div v-if="err" class="mb-4 px-4 py-3 rounded-lg bg-rose-950/50 border border-rose-900/60 text-rose-300 text-xs">{{ err }}</div>
 
     <!-- ── 页 1：媒体库 ─────────────────────────────── -->
@@ -299,23 +330,58 @@
         </div>
         <div v-if="!backlogRows.length" class="text-xs text-slate-500 py-6 text-center">该分组下没有待办</div>
         <div v-else class="divide-y divide-slate-800/60 max-h-96 overflow-y-auto">
-          <div v-for="b in backlogRows" :key="b.sub + ':' + b.code" class="py-2.5 flex items-start gap-3 text-xs">
-            <div class="flex-1 min-w-0 space-y-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-mono font-bold text-sky-400">{{ b.code }}</span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400">{{ b.state }}</span>
-                <span v-if="b.title" class="text-slate-400 truncate max-w-md">{{ b.title }}</span>
+          <div v-for="b in backlogRows" :key="b.sub + ':' + b.code" class="py-2.5 text-xs">
+            <div class="flex items-start gap-3">
+              <div class="flex-1 min-w-0 space-y-1">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-mono font-bold text-sky-400">{{ b.code }}</span>
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">{{ backlogStateLabel(b.state) }}</span>
+                  <span v-if="b.title" class="text-slate-400 truncate max-w-md">{{ b.title }}</span>
+                </div>
+                <div class="text-[10px] text-slate-500 flex items-center gap-2 flex-wrap font-mono">
+                  <span>{{ b.sub }}</span>
+                  <span v-if="b.tries != null">已试 {{ b.tries }} 次</span>
+                  <span v-if="b.next_at">{{ fmtNextAt(b.next_at) }}</span>
+                </div>
+                <div v-if="b.why" class="text-[10px] text-amber-400/80">{{ b.why }}</div>
               </div>
-              <div class="text-[10px] text-slate-500 flex items-center gap-2 flex-wrap font-mono">
-                <span>{{ b.sub }}</span>
-                <span v-if="b.tries != null">已试 {{ b.tries }} 次</span>
-                <span v-if="b.next_at">{{ fmtNextAt(b.next_at) }}</span>
+              <div class="flex items-center gap-1.5 shrink-0 pt-1" v-if="(b.state || '').toUpperCase() !== 'DONE'">
+                <button @click="backlogRetry(b)" class="px-2 py-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-900/60 text-[10px] hover:bg-emerald-900">立刻重试</button>
+                <button @click="backlogPickOpen(b)" class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-900/60 text-[10px] hover:bg-sky-900">搜资源</button>
+                <button @click="backlogIgnore(b)" class="px-2 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px] hover:bg-slate-700">忽略</button>
               </div>
-              <div v-if="b.why" class="text-[10px] text-amber-400/80">{{ b.why }}</div>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0 pt-1" v-if="b.state !== 'DONE'">
-              <button @click="backlogRetry(b)" class="px-2 py-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-900/60 text-[10px] hover:bg-emerald-900">立刻重试</button>
-              <button @click="backlogIgnore(b)" class="px-2 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px] hover:bg-slate-700">忽略</button>
+            <!-- 手动选源面板：搜索候选，用户自己挑一条入队 -->
+            <div v-if="backlogPick.key === (b.sub + ':' + b.code)" class="mt-2 rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 space-y-2">
+              <div class="flex items-center gap-2 text-[10px] text-slate-400">
+                <span class="font-mono text-sky-400">🧲 {{ b.code }}</span>
+                <span v-if="backlogPick.busy" class="animate-pulse">搜索中…</span>
+                <span v-else-if="backlogPick.err" class="text-rose-400">{{ backlogPick.err }}</span>
+                <span v-else>候选 {{ backlogPick.items.length }} 条</span>
+                <button @click="backlogPickSearch(b)" :disabled="backlogPick.busy" class="ml-auto px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700/60 hover:bg-slate-700 disabled:opacity-50">刷新</button>
+              </div>
+              <div v-if="backlogPick.items.length" class="rounded border border-slate-800 divide-y divide-slate-800/60 max-h-60 overflow-y-auto">
+                <div v-for="(mg, i) in backlogPick.items" :key="i" class="p-2 flex items-start gap-2.5 text-xs">
+                  <div class="flex-1 min-w-0 space-y-1">
+                    <div class="text-slate-300 line-clamp-1">{{ mg.title || mg.magnet.slice(0, 70) }}</div>
+                    <div class="text-[10px] text-slate-500 font-mono flex items-center gap-2 flex-wrap">
+                      <span>{{ mg.size_text || (mg.size_bytes ? fmtBytes(mg.size_bytes) : '未知体积') }}</span>
+                      <span v-if="mg.seeders != null">⬆ {{ mg.seeders }}</span>
+                      <span v-if="mg.has_subtitle" class="text-emerald-400">字幕</span>
+                      <span v-if="mg.is_hd" class="text-sky-400">HD</span>
+                      <span class="text-slate-600">{{ mg.source }}</span>
+                      <span v-if="mg.added_exact" class="text-rose-400">这条下过</span>
+                      <span v-else-if="mg.added_code" class="text-amber-400">番号下过别的版本</span>
+                    </div>
+                    <div v-if="mg.preview" class="text-[10px] text-slate-400 font-mono">whatslink: {{ mg.preview.info.name }} · {{ fmtBytes(mg.preview.info.size) }}</div>
+                  </div>
+                  <div class="flex flex-col gap-1 shrink-0">
+                    <button @click="previewMagnet(mg)" :disabled="mg._peek" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px] hover:bg-slate-700 disabled:opacity-50">{{ mg.preview ? '重试' : '预览' }}</button>
+                    <button @click="backlogPickChoose(b, mg)" class="px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800/60 text-[10px] hover:bg-sky-900">用这条</button>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="!backlogPick.busy" class="text-[10px] text-slate-500 py-2 text-center">没搜到磁力（或站点暂时不可用）</div>
             </div>
           </div>
         </div>
@@ -359,16 +425,49 @@
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div v-for="(items, group) in settingsGroups" :key="group" class="card-dark rounded-xl p-4 border border-slate-800 space-y-3">
           <h2 class="text-xs font-bold text-slate-300 border-b border-slate-800 pb-2">{{ group }}</h2>
-          <div v-for="(it, key) in items" :key="key" class="flex items-center gap-3">
+          <!-- 关键参数：首屏直接可改 -->
+          <div v-for="row in tierRows(items, 'key')" :key="row.key" class="flex items-center gap-3">
             <label class="flex-1 text-[11px] text-slate-400 leading-tight">
-              {{ it.label || key }}
-              <span class="block text-[9px] text-slate-600 font-mono">{{ key }} · 来源 {{ it.source }}</span>
+              {{ row.it.label || row.key }}
+              <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
             </label>
-            <input v-if="it.type === 'bool'" type="checkbox" v-model="draft[key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
-            <input v-else-if="it.type === 'int' || it.type === 'float'" type="number" step="any" v-model.number="draft[key]"
+            <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+            <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
               class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
-            <input v-else type="text" v-model="draft[key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+            <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
           </div>
+          <!-- 高级参数：折叠 -->
+          <details v-if="tierRows(items, 'advanced').length" class="border-t border-slate-800/70 pt-2">
+            <summary class="cursor-pointer select-none text-[11px] text-slate-400 py-0.5">更多设置（{{ tierRows(items, 'advanced').length }} 项）</summary>
+            <div class="space-y-3 mt-2">
+              <div v-for="row in tierRows(items, 'advanced')" :key="row.key" class="flex items-center gap-3">
+                <label class="flex-1 text-[11px] text-slate-400 leading-tight">
+                  {{ row.it.label || row.key }}
+                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
+                </label>
+                <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
+                  class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+              </div>
+            </div>
+          </details>
+          <!-- 系统参数：默认折叠，一般不用改 -->
+          <details v-if="tierRows(items, 'auto').length" class="border-t border-slate-800/70 pt-2">
+            <summary class="cursor-pointer select-none text-[11px] text-slate-500 py-0.5">系统参数（一般不用改，{{ tierRows(items, 'auto').length }} 项）</summary>
+            <div class="space-y-3 mt-2">
+              <div v-for="row in tierRows(items, 'auto')" :key="row.key" class="flex items-center gap-3">
+                <label class="flex-1 text-[11px] text-slate-400 leading-tight">
+                  {{ row.it.label || row.key }}
+                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
+                </label>
+                <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
+                  class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+              </div>
+            </div>
+          </details>
         </div>
         <div v-if="!settingsGroups || !Object.keys(settingsGroups).length" class="text-xs text-slate-500 py-10 text-center col-span-full">没有可编辑的设置</div>
       </div>
@@ -931,6 +1030,16 @@ createApp({
       return sorted;
     });
 
+    // 按档位切分：key 首屏平铺，advanced / auto 折叠
+    const tierRows = (items, tier) => {
+      const out = [];
+      for (const key of Object.keys(items || {})) {
+        const it = items[key] || {};
+        if ((it.tier || "auto") === tier) out.push({ key, it });
+      }
+      return out;
+    };
+
     const go = (id) => { page.value = id; location.hash = id; };
 
     // ── 隐私磨砂（缺口4）：顶栏开关，localStorage 记忆，默认开 ──
@@ -985,6 +1094,10 @@ createApp({
       const items = backlog.value.items || [];
       return backlogGroup.value === "all" ? items : items.filter(b => b.group === backlogGroup.value);
     });
+    const backlogStateLabel = (st) => {
+      const m = { pending: "待重查", queued: "进行中", skipped: "已跳过", done: "已归档" };
+      return m[String(st || "").toLowerCase()] || st || "";
+    };
     const fmtNextAt = (ts) => {
       const sec = Math.round(Number(ts) - Date.now() / 1000);
       if (sec <= 0) return "即将重查";
@@ -1004,6 +1117,37 @@ createApp({
         toast("已忽略：" + b.code);
         load();
       } catch (e) { toast("忽略失败：" + (e.message || e), false); }
+    };
+    // ── 手动选源（缺口4）：待办里自己搜磁力、自己挑一条入队 ──
+    const backlogPick = ref({ key: "", code: "", busy: false, items: [], err: "" });
+    const backlogPickOpen = (b) => {
+      const key = b.sub + ":" + b.code;
+      if (backlogPick.value.key === key) {
+        backlogPick.value = { key: "", code: "", busy: false, items: [], err: "" };
+        return;
+      }
+      backlogPick.value = { key, code: b.code, busy: false, items: [], err: "" };
+      backlogPickSearch(b);
+    };
+    const backlogPickSearch = async (b) => {
+      const cur = backlogPick.value;
+      cur.busy = true; cur.err = "";
+      try {
+        const d = await api("/api/magnets?code=" + encodeURIComponent(b.code));
+        if (!d.ok) { cur.err = d.error || "搜索失败"; cur.items = []; }
+        else cur.items = (d.items || []).map(m => ({ ...m, preview: null, _peek: false }));
+      } catch (e) { cur.err = "搜索失败：" + (e.message || e); cur.items = []; }
+      finally { cur.busy = false; }
+    };
+    const backlogPickChoose = async (b, mg) => {
+      const sizeMb = mg.size_bytes ? (Number(mg.size_bytes) / 1048576) : 0;
+      try {
+        const d = await post("/api/backlog/pick", { code: b.code, sub: b.sub, magnet: mg.magnet, size_mb: sizeMb });
+        if (d && d.ok === false) { toast(d.error || "提交失败", false); return; }
+        toast("已用这条资源入队：" + b.code);
+        backlogPick.value = { key: "", code: "", busy: false, items: [], err: "" };
+        load();
+      } catch (e) { toast("入队失败：" + (e.message || e), false); }
     };
 
     // ── 订阅表单（缺口1/2）：新增 / 编辑 / 删除 ──
@@ -1145,6 +1289,11 @@ createApp({
       try {
         const h = await api("/api/health");
         online.value = !!h.ok;
+        // 模板更新后自动整页重载：open 的旧 JS 不会自己变，靠 build 指纹发现并刷新
+        if (h.ui_build) {
+          if (!window.__UI_BUILD) window.__UI_BUILD = h.ui_build;
+          else if (window.__UI_BUILD !== h.ui_build) { location.reload(); return; }
+        }
         const t = await api("/api/tasks");
         tasks.value = t.tasks || [];
         stats.value = t.stats || {};
@@ -1387,7 +1536,7 @@ createApp({
     return {
       page, q, kindFilter, seriesFilter, sortBy, tasks, stats, jobs, subs, backlogCounts,
       settingsItems, draft, online, err, detail, player, video, toastMsg, saveMsg, saveOk, magnet,
-      pages, seriesList, subsOn, activeJobs, doneJobs, library, settingsGroups,
+      pages, seriesList, subsOn, activeJobs, doneJobs, library, settingsGroups, tierRows,
       libView, libMore, libLoadMore, libSentinel,
       mSearch, mSearchInput, mRecent, openFoundMobile,
       go, reload, load, openDetail, onCoverError, actorsOf, play, closePlayer,
@@ -1399,6 +1548,8 @@ createApp({
       privacyCovers, togglePrivacy,
       findLoading, findItems, findCached, findError, have, openFound,
       backlogGroup, backlogGroupList, backlogRows, fmtNextAt, backlogRetry, backlogIgnore,
+      backlogPick, backlogPickOpen, backlogPickSearch, backlogPickChoose,
+      backlogStateLabel,
       subForm, subSaving, openSubForm, saveSub, removeSub,
       magnetBusy, magnetItems, searchMagnets, previewMagnet, addMagnet, fmtBytes,
       previewsOf, lightbox, lightboxUrl, openLightbox, lightboxStep, openShot, openShotUrl,

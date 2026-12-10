@@ -687,6 +687,10 @@
     background:#f0b429; box-shadow:0 0 6px rgba(240,180,41,.75)}
   .settings-pane[hidden]{display:none}
   .kvrow.setting[hidden]{display:none}
+  .settings-more{margin:10px 0 4px; border-top:1px solid var(--line); padding-top:8px}
+  .settings-more>summary{cursor:pointer; color:var(--dim); font-size:13px; user-select:none}
+  .settings-more>summary:hover{color:var(--fg)}
+  .settings-more[open]>summary{margin-bottom:8px}
   #storage-scope-hint{color:var(--muted)}
   /* 未保存的那一格标黄（与标签上的黄点同一套语义） */
   .kvrow.setting .sval.dirty, .kvrow.setting select.sval.dirty{
@@ -6879,7 +6883,7 @@ async function loadSettings(afterSave = false) {
     // 分区内按「用途」排一下：存储 33 项挤在一起，迅雷凭据这种一次性的
     // 该排在常用项后面（现在全按字母序，CD2_ 与 XLPAN_ 混着不好找）
     const GROUP_ORDER = {
-      "存储": ["STORAGE_BACKEND", "STORAGE_ROOT", "CD2_URL", "CD2_USER", "CD2_PASSWORD",
+      "存储": ["STORAGE_ROOT", "CD2_URL", "CD2_USER", "CD2_PASSWORD",
                "CD2_TLS", "CD2_CA_FILE", "CD2_CHUNK_MB", "CD2_CALL_TIMEOUT",
                "CD2_TASK_TIMEOUT", "CD2_LINK_MODE", "SHARE_LINK_TEMPLATE",
                "CLOUD_INGEST", "CLOUD_INBOX", "CLOUD_DEST",
@@ -6920,16 +6924,32 @@ async function loadSettings(afterSave = false) {
       // 以前改了地址要等到下一次上传才知道通不通，现在点点就能验。
       if (group === "存储") pane.append(storageStatusRow());
       // 存储分区第二行：图片缓存占了多少 + 「清空缓存」
-      if (group === "数据源") pane.append(imageCacheRow());
+      if (group === "内容") pane.append(imageCacheRow());
       // 存储分区第三行：云添加这条链路当前能不能用（要求很硬）
       if (group === "存储") pane.append(cloudStatusRow());
       // 存储分区第四行：迅雷云盘登录凭据（直链/回收站/云端操作用）
       if (group === "存储") pane.append(xlpAuthRow());
       // hidden 的项不在面板里出现（如迅雷那几个凭据：只能从浏览器复制，
       // 散成四个输入框反而让人填错 —— 有专门的粘贴框统一处理）
+      // 其余按 tier 分三段：首屏关键项平铺；高级项折进「更多设置」；
+      // 系统自动项再折进「系统参数（一般不用改）」，都不删、仍存 SETTINGS_SPEC。
+      const byTier = {key: [], advanced: [], auto: []};
       for (const [key, it] of groups[group]) {
         if (it.hidden) continue;
-        pane.append(settingsRow(key, it));
+        (byTier[it.tier] || byTier.auto).push([key, it]);
+      }
+      for (const [key, it] of byTier.key) pane.append(settingsRow(key, it));
+      if (byTier.advanced.length) {
+        const det = el("details", "settings-more");
+        det.append(el("summary", null, `更多设置（${byTier.advanced.length} 项）`));
+        for (const [key, it] of byTier.advanced) det.append(settingsRow(key, it));
+        pane.append(det);
+      }
+      if (byTier.auto.length) {
+        const det = el("details", "settings-more settings-auto");
+        det.append(el("summary", null, `系统参数（一般不用改，${byTier.auto.length} 项）`));
+        for (const [key, it] of byTier.auto) det.append(settingsRow(key, it));
+        pane.append(det);
       }
       list.append(pane);    });
     switchSettingsTab(settingsTab, false);

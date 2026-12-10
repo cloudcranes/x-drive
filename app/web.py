@@ -138,11 +138,16 @@ def health() -> dict:
         counts["files"] = sum(len(v.get("files") or []) for v in state.values())
     except Exception:
         pass
+    try:
+        ui_build = int(max(TEMPLATE_PATH.stat().st_mtime, HTML_PATH.stat().st_mtime))
+    except OSError:
+        ui_build = 0
     return {
         "ok": ok_state,
         "state_readable": ok_state,
         "pending": pending_count(),
         **counts,
+        "ui_build": ui_build,
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
 
@@ -203,7 +208,7 @@ def get_setting(key: str):
 
 
 def settings_snapshot() -> dict:
-    """设置面板用：17 项的当前值 + 来源（settings/env/default）+ 分组说明。"""
+    """设置面板用：全部项的当前值 + 来源（settings/env/default）+ 分组说明。"""
     try:
         return _get_settings().snapshot()
     except Exception as exc:
@@ -2596,6 +2601,56 @@ def ignore_backlog(code: str, sub_key: str = "") -> dict:
     return {"ok": True, "sub": target, "code": code.upper()}
 
 
+def backlog_pick(code: str, sub_key: str = "", magnet: str = "",
+                 size_mb: float = 0) -> dict:
+    """待办里手动挑一条磁力直接提交。
+
+    自动重试是机器按筛选规则挑；这里把选择权交给用户：他搜一眼候选，
+    看体积/做种/字幕挑一条，我们只负责登记任务并把这笔记成「进行中」。
+    """
+    code = (code or "").strip().upper()
+    magnet = (magnet or "").strip()
+    if not code:
+        return {"ok": False, "error": "缺少番号"}
+    if not magnet.lower().startswith("magnet:"):
+        return {"ok": False, "error": "需要一条磁力链接"}
+    todo = backlog_load()
+    target = sub_key or next((k for k, b in todo.items() if code in b), "")
+    item = (todo.get(target) or {}).get(code) if target else None
+    if not item:
+        return {"ok": False, "error": "待办里没有这个番号"}
+    key = codes.safe_folder(code).upper()
+    if key in active_codes():
+        return {"ok": False, "code": code, "duplicate": "active",
+                "error": f"{code} 正在下载，等它跑完再提交"}
+    if key in archived_codes():
+        backlog.mark(todo, target, code, backlog.DONE, "已归档",
+                     reason=backlog.REASON_ARCHIVED)
+        item.pop("job_id", None)
+        subs_save(subs_load(), todo)
+        return {"ok": True, "sub": target, "code": code, "started": False,
+                "why": "已在归档中"}
+    size = int(float(size_mb or 0) * 1024 * 1024)
+    info = None
+    if size:
+        info = {"name": item.get("title") or code, "size": size, "screenshots": []}
+    else:
+        preview = peek(magnet) or {}
+        info = {"name": item.get("title") or preview.get("name") or code,
+                "size": int(preview.get("size") or 0),
+                "screenshots": preview.get("screenshots") or []}
+    job_id = start_job(magnet, code, info)
+    if not job_id:
+        return {"ok": False, "code": code, "duplicate": "active",
+                "error": f"{code} 正在下载，等它跑完再提交"}
+    backlog.mark(todo, target, code, backlog.QUEUED, f"手动选源 job {job_id}",
+                 job_id=job_id)
+    backlog.note_tried(todo, target, code, magnet)
+    subs_save(subs_load(), todo)
+    return {"ok": True, "sub": target, "code": code, "started": True,
+            "job": job_id, "size_mb": size_mb or 0}
+
+
 def wishlist_add(codes_text: str, max_size_gb: float = 0) -> dict:
     """番号愿望单：只按番号，不走关键词搜索。
 
@@ -4082,6 +4137,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = self._payload()
             self._json(ignore_backlog(payload.get("code") or "", payload.get("sub") or ""))
+            return
+        if path == "/api/backlog/pick":
+            if not self._authorized():
+                self._drain()
+                self._json({"ok": False, "error": "unauthorized"}, 401)
+                return
+            payload = self._payload()
+            self._json(backlog_pick(payload.get("code") or "", payload.get("sub") or "",
+                                    payload.get("magnet") or "",
+                                    float(payload.get("size_mb") or 0)))
             return
         if path == "/api/wish/add":
             if not self._authorized():
