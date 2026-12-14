@@ -595,21 +595,42 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 
 | 模块 | 职责 |
 |---|---|
-| `app/codes.py` | 番号识别、规范名（`canonical`）、番号与链接配对、目录名归一 |
+| `app/allinone.py` | 单容器入口：主线程跑 bot 长轮询，后台线程跑网页看板；`--check` / `--health` 自检 |
+| `app/main.py` | TG bot 编排：命令、去重、配额、任务租约、待办补跑 |
+| `app/web.py` + `templates/index.html` | 零依赖看板与 `/api/*`；磁盘排队、恢复、退避、订阅、迅雷 token 刷新 5 条后台线程；旧版 `webui.html` 留在 `/legacy` |
+| `app/store.py` | 任务持久化（标准库 sqlite3）：`jobs` / `state` / `job_events` 三张表 |
+| `app/settings.py` | 可热更新的运行时参数：存 `state` 表，网页保存即生效 |
+| `app/codes.py` | 番号识别、规范名（`canonical`）、番号与链接配对（`pair`）、目录名归一 |
 | `app/core.py` | 状态读写（带 `flock` 的原子合并）、URL 抽取、大小格式化 |
-| `app/fetcher.py` | 投递迅雷、盯落盘判完成、视频筛选、BT 多级目录摊平 |
-| `app/pipeline.py` | 下载 → 整理 → 命名 → 清广告，bot 与 web 共用 |
-| `app/diskspace.py` | 磁盘空间闸门与额度计算 |
-| `app/retry.py` | 指数退避重试、致命错误判定 |
-| `app/metrics.py` | 结果分类计数与各阶段耗时 |
-| `app/whatslink.py` | 磁力元信息（文件名/体积/截图），失败带重试 |
-| `app/javbus.py` | javbus JSON 元数据源 + 按番号搜磁力（`search_magnets`） |
-| `app/sources.py` | 多源磁力搜索：javbus / sukebei / bt4g，路由、去重、排序 |
-| `app/meta.py` | 元数据抓取 + 磁盘缓存（javbus → javdb 回退）+ 名字→ID 解析 |
-| `app/subscribe.py` | 订阅解析（演员页/系列页/磁力列表） |
-| `app/cleanup.py` | 归档回收的纯决策逻辑 |
-| `app/main.py` | TG bot 编排、去重、配额、待办补跑 |
-| `app/allinone.py` | 单容器入口：网页跑后台线程，bot 长轮询占主线程 |
-| `app/web.py` + `templates/index.html` | 零依赖看板 + 后台任务（新版 Vue3 看板；旧版 `webui.html` 留在 `/legacy`） |
+| `app/cloudadd.py` | 云添加链路编排：磁力 → 云盘落地 → 云端整理 → 记账（唯一下载链路） |
+| `app/cloudingest.py` | 投递磁力到云盘，以「文件数与总字节连续稳定」判定真的落地 |
+| `app/cloudorganize.py` | 云端整理：按体积挑正片、远端改名与移动、原目录 purge |
+| `app/xunleipan.py` + `app/xunleipan_sign.py` | 迅雷云盘官方 API 客户端：登录刷新、离线任务、外网直链；风控签名与设备证明 |
+| `app/storage/base.py` | 存储后端约定：路径语义、上传完成语义、`FileEntry` / `Quota` |
+| `app/storage/cd2_grpc.py` | CD2 gRPC 通道与最小方法桩，按 `/服务名/方法名` 直调 |
+| `app/storage/clouddrive2.py` | 唯一存储后端实现：上传、记账、校核、改名、删除 |
+| `app/sources.py` | 按番号搜磁力：javbus / sukebei / bt4g 多源注册表、去重排序 |
+| `app/find.py` | 关键词搜索（`/api/find`）：javbus + javdb 搜索、字段归一、5 分钟缓存 |
+| `app/javbus.py` | javbus JSON API 客户端：元数据与磁力列表 |
+| `app/javdbwall.py` | javdb 页面 HTML 解析：列表 → 卡片字段（它没有公开 JSON 接口） |
+| `app/meta.py` | 元数据抓取 + 磁盘缓存（javbus → javdb 回退）、名字 → ID 解析 |
+| `app/metatube.py` | 自建 MetaTube 刮削后端客户端 |
+| `app/metadata.py` | 生成随资源上传的附件：`movie.nfo` / `metadata.json` / `poster.jpg` / `manifest.json` |
+| `app/coverstore.py` | 封面与预览图落 Cloudflare R2，页面只读 R2 直链 |
+| `app/imgcache.py` | 图片本地缓存：同源 `/proxy` 取到即落盘，按最近使用淘汰 |
+| `app/preview.py` | 磁力预览缓存：whatslink 结果按 infohash 存，带 TTL 与失败负缓存 |
+| `app/whatslink.py` | 磁力元信息（文件名/体积/文件数/截图），失败带重试 |
+| `app/subscribe.py` | 订阅解析与轮询：演员 / 系列，游标与重叠回查 |
+| `app/backlog.py` | 订阅发现待办与番号愿望单：排队、退避、失败回流 |
+| `app/added.py` | 已添加资源索引：搜磁力时标出云盘里已有的条目 |
+| `app/cleanup.py` | 归档回收的纯决策逻辑（不碰文件，删除由 web 执行） |
+| `app/faststart.py` | MP4 faststart：ffmpeg 把 moov 提到文件头，浏览器可流式起播 |
+| `app/fastfetch.py` | 分块并发下载大文件（faststart 重排前拉原片） |
+| `app/netalias.py` | 容器内宿主机地址自动改写（探测 `host.docker.internal`） |
+| `app/logbuf.py` | bot 与 web 共写 `/data/x-drive.log`，网页按行读取 |
+| `app/notify.py` | Telegram 通知：按事件键去重，不刷屏 |
+| `app/retry.py` | 失败分级（网络 / 死种 / 配额 / 配置）+ 指数退避重试 |
+| `app/metrics.py` | 运行指标：结果分类计数、最近成功 / 失败 |
+| `app/workspace.py` | 任务键归一（`key_of`）与目录归属 / 安全清理工具（本地下载链路已删，仅余工具） |
 
 共 1451 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。
