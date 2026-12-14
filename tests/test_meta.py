@@ -366,6 +366,98 @@ def test_lookup_skips_javbus_when_disabled(tmp_path, monkeypatch, detail_html, s
     assert called == [], "关掉后不该碰 javbus"
     assert info["maker"] == "MOODYZ"
 
+
+# ---------------------------------------------------------------- FC2 资源信息
+
+def test_lookup_keys_include_fc2_ppv_alias():
+    assert meta._lookup_keys("FC2-PPV-3087371")[:2] == ["FC2-PPV-3087371", "FC2-3087371"]
+    assert "FC2-PPV-3087371" in meta._lookup_keys("FC2-3087371")
+
+
+def test_lookup_fc2_uses_javdb_alias_and_keeps_canonical_code(tmp_path, monkeypatch):
+    """JavDB 把 FC2 写成 FC2-3087371：要试别名命中，结果仍归到 FC2-PPV-xxx。"""
+    from app import javbus, metatube
+
+    p = str(tmp_path / "m.json")
+    asked = []
+    search_html = '<a href="/v/abc" class="box"><strong>FC2-3087371</strong></a>'
+    detail_html = ('<h2 class="title is-4"><strong>FC2-3087371</strong> 标题</h2>'
+                   '<img src="https://c0.jdbstatic.com/covers/76/76Kp6R.jpg">'
+                   '<div class="panel-block"><strong>日期:</strong>'
+                   '<span class="value">2022-09-09</span></div>')
+
+    class Fake:
+        async def get(self, url, **kw):
+            asked.append((url, kw.get("params")))
+
+            class R:
+                status_code = 200
+
+            r = R()
+            r.text = search_html if "/search" in url else detail_html
+            return r
+
+        async def aclose(self):
+            pass
+
+    async def no_javbus(code, client=None):
+        return None
+
+    monkeypatch.setattr(javbus, "movie", no_javbus)
+    monkeypatch.setattr(meta, "_use_javbus", lambda: True)
+    monkeypatch.setattr(metatube, "configured", lambda: False)
+
+    info = asyncio.run(meta.lookup("FC2-PPV-3087371", p, client=Fake()))
+    assert info["title"] == "标题"
+    assert info["cover"].endswith("76Kp6R.jpg")
+    assert info["date"] == "2022-09-09"
+    assert info["code"] == "FC2-PPV-3087371"
+    assert any(params == {"q": "FC2-3087371"} for _, params in asked), asked
+    saved = json.loads(Path(p).read_text(encoding="utf-8"))
+    assert saved["FC2-PPV-3087371"]["title"] == "标题"
+
+
+def test_lookup_fc2_falls_back_to_metatube(tmp_path, monkeypatch):
+    """JavBus/JavDB 都没有时走 MetaTube：标题、海报、日期、演员都能补上。"""
+    from app import javbus, metatube
+
+    p = str(tmp_path / "m.json")
+
+    async def no_javbus(code, client=None):
+        return None
+
+    class Empty:
+        async def get(self, *a, **kw):
+            class R:
+                status_code = 200
+                text = "<html></html>"
+            return R()
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(javbus, "movie", no_javbus)
+    monkeypatch.setattr(meta, "_use_javbus", lambda: True)
+    monkeypatch.setattr(metatube, "configured", lambda: True)
+    calls = []
+
+    async def fake_scrape(code, provider="", client=None):
+        calls.append(code)
+        return {"code": code, "title": "FC2 标题",
+                "cover_url": "https://img.fc2db.net/x.webp",
+                "release_date": "2022-09-09", "actors": ["みなと羽琉"]}
+
+    monkeypatch.setattr(metatube, "scrape", fake_scrape)
+    info = asyncio.run(meta.lookup("FC2-PPV-3087371", p, client=Empty()))
+
+    assert calls == ["FC2-PPV-3087371"]
+    assert info["title"] == "FC2 标题"
+    assert info["cover_url"].endswith("x.webp")
+    assert info["actors"] == ["みなと羽琉"]
+    assert info["source"] == "metatube"
+    saved = json.loads(Path(p).read_text(encoding="utf-8"))
+    assert saved["FC2-PPV-3087371"]["cover_url"].endswith("x.webp")
+
 # ---------------------------------------------------------------- 名字 → javdb ID
 
 SEARCH_HTML = """

@@ -5031,13 +5031,16 @@ def _scrape_fresh(code: str) -> tuple[dict, str]:
         errors.append(f"javbus：{exc}")
     if info:
         got = (info.get("code") or "").strip().upper()
-        if got and got != code.upper():
+        if got and not codes.equivalent(got, code):
             return {}, f"源站返回的是 {info.get('code')}，不是 {code}"
         out.update(info)
-        providers.append("javbus")
+        # meta.lookup 的 MetaTube 兜底结果带 source=metatube：别把它误标成 javbus，
+        # 也省得下面再重复打一次 MetaTube。
+        providers.append("metatube" if str(info.get("source") or "").lower() == "metatube"
+                         else "javbus")
 
     # ② metatube：补 javbus 没有的（它支持更多 provider）
-    if metatube.configured():
+    if metatube.configured() and "metatube" not in providers:
         try:
             fresh = asyncio.run(metatube.scrape(code))
         except Exception as exc:

@@ -19,7 +19,7 @@ import time
 
 import httpx
 
-from . import codes, core, javbus
+from . import codes, core, javbus, metatube
 
 log = logging.getLogger("x-drive.meta")
 
@@ -265,6 +265,10 @@ def _lookup_keys(code: str) -> list[str]:
 
     顺序要紧：规范番号优先 —— 磁力原名可能对应好几部片（`MIMK-186ch` 是
     「MIMK-186 的中文版」），认出来的那个才是这部。
+
+    FC2 还要多试一个别名：JavDB 的番号是 `FC2-3087371`，而 JavBus /
+    MetaTube 用 `FC2-PPV-3087371`。只拿一种写法去精确匹配，另一站就永远
+    查不到，海报和演员全丢。
     """
     raw = (code or "").strip()
     keys: list[str] = []
@@ -274,6 +278,17 @@ def _lookup_keys(code: str) -> list[str]:
     upper = raw.upper()
     if upper not in keys:
         keys.append(upper)
+    for key in list(keys):
+        alias = ""
+        m = re.match(r"^FC2-PPV-(\d+)$", key.upper())
+        if m:
+            alias = f"FC2-{m.group(1)}"
+        else:
+            m = re.match(r"^FC2-(\d+)$", key.upper())
+            if m:
+                alias = f"FC2-PPV-{m.group(1)}"
+        if alias and alias not in keys:
+            keys.append(alias)
     return keys
 
 
@@ -357,33 +372,53 @@ async def lookup(code: str, path: str | None = None, client: httpx.AsyncClient |
         await _throttle()
         path_part = ""
         used_key = keys[0]
-        for key in keys:
-            r = await cli.get(f"{BASE}/search", params={"q": key}, headers={"User-Agent": UA})
-            if r.status_code != 200:
-                log.warning("javdb 搜索 %s 返回 %s", key, r.status_code)
-                continue
-            found = parse_search(r.text, key)
-            if not found:
-                log.info("javdb 没有 %s 的精确匹配", key)
-                continue
-            path_part, used_key = found, key
-            break
-        if not path_part:
-            return None
+        try:
+            for key in keys:
+                r = await cli.get(f"{BASE}/search", params={"q": key}, headers={"User-Agent": UA})
+                if r.status_code != 200:
+                    log.warning("javdb 搜索 %s 返回 %s", key, r.status_code)
+                    continue
+                found = parse_search(r.text, key)
+                if not found:
+                    log.info("javdb 没有 %s 的精确匹配", key)
+                    continue
+                path_part, used_key = found, key
+                break
+            if path_part:
+                await _throttle()
+                r2 = await cli.get(BASE + path_part, headers={"User-Agent": UA})
+                if r2.status_code != 200:
+                    log.warning("javdb 详情 %s 返回 %s", path_part, r2.status_code)
+                else:
+                    info = parse_detail(r2.text, used_key)
+                    if not info.get("title"):
+                        log.info("%s 详情页没有解析出标题，不写缓存", used_key)
+                    else:
+                        info["url"] = BASE + path_part
+                        # 用 FC2 别名命中时，记录仍归到请求的规范番号上，
+                        # 免得 meta.code 与归档番号对不上。
+                        if used_key != keys[0] and codes.equivalent(used_key, keys[0]):
+                            info["code"] = keys[0]
+                            used_key = keys[0]
+                        _save(info, used_key, path)
+                        return info
+        except Exception as exc:
+            log.warning("javdb 查询 %s 失败：%s", code, exc)
 
-        await _throttle()
-        r2 = await cli.get(BASE + path_part, headers={"User-Agent": UA})
-        if r2.status_code != 200:
-            log.warning("javdb 详情 %s 返回 %s", path_part, r2.status_code)
-            return None
-        info = parse_detail(r2.text, used_key)
-        if not info.get("title"):
-            log.info("%s 详情页没有解析出标题，不写缓存", used_key)
-            return None
-
-        info["url"] = BASE + path_part
-        _save(info, used_key, path)
-        return info
+        # ③ MetaTube 兜底：JavBus / JavDB 都不收录的番号（典型 FC2）在这里
+        # 能拿到标题、封面、日期、演员；结果落同一个 meta 缓存，搜磁力、
+        # 归档和补抓都走这一条。
+        if metatube.configured():
+            try:
+                fresh = await metatube.scrape(keys[0])
+            except Exception as exc:
+                log.warning("metatube 查询 %s 失败：%s", code, exc)
+                fresh = None
+            if fresh and metatube.matches(keys[0], fresh):
+                fresh = {**fresh, "code": keys[0], "source": "metatube"}
+                _save(fresh, keys[0], path)
+                return fresh
+        return None
     except Exception as exc:
         log.warning("javdb 查询 %s 失败：%s", code, exc)
         return None

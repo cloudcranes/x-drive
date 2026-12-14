@@ -27,7 +27,7 @@ import time
 
 import httpx
 
-from . import netalias
+from . import codes, netalias
 from . import settings as settings_mod
 
 log = logging.getLogger("x-drive.metatube")
@@ -252,7 +252,6 @@ def matches(code: str, record: dict) -> bool:
     """返回的元数据是不是这个番号。
 
     MetaTube 会按相似度返回一堆结果，标题像不算数 —— 只看规范化后的番号。
+    FC2 的 `FC2-PPV-xxxx` 与 `FC2-xxxx` 视为同一部（不同站点写法不同）。
     """
-    want = "".join(ch for ch in (code or "").upper() if ch.isalnum())
-    got = "".join(ch for ch in (record.get("code") or "").upper() if ch.isalnum())
-    return bool(want) and want == got
+    return codes.equivalent(code, (record or {}).get("code") or "")

@@ -70,3 +70,13 @@ def test_detect_and_key_agree_on_letter_suffix():
     # 认不出的串原样大写，不做二次破坏（保证旧记录还能按原名查回）
     assert codes.key("ABC-123C") == "ABC-123C"
     assert codes.key("unclassified-20261022-010203") == "UNCLASSIFIED-20261022-010203"
+
+
+def test_equivalent_treats_fc2_ppv_alias_as_same():
+    """JavDB 写 FC2-3087371，JavBus/MetaTube 写 FC2-PPV-3087371：同一部。"""
+    from app import codes
+    assert codes.equivalent("FC2-PPV-3087371", "FC2-3087371")
+    assert codes.equivalent("fc2-3087371", "fc2ppv3087371")
+    assert not codes.equivalent("FC2-PPV-3087371", "FC2-PPV-3087372")
+    assert not codes.equivalent("SSIS-123", "SSIS-124")
+    assert not codes.equivalent("", "FC2-PPV-3087371")

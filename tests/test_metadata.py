@@ -229,6 +229,31 @@ def test_status_lists_pending_without_leaking_token(tmp_path, monkeypatch):
     assert "SECRET-XYZ" not in json.dumps(st, ensure_ascii=False)
 
 
+def test_scrape_fresh_metatube_fallback_not_labeled_javbus(tmp_path, monkeypatch):
+    """meta.lookup 走 MetaTube 兜底时，补刮要标 metatube 且不重复请求。"""
+    core, web = _scrape_env(tmp_path, monkeypatch)
+
+    async def fake_lookup(code, path=None, client=None, timeout=0, refresh=False):
+        return {"code": code, "title": "FC2 标题",
+                "cover_url": "https://img.fc2db.net/x.webp",
+                "release_date": "2022-09-09", "actors": ["みなと羽琉"],
+                "source": "metatube"}
+
+    async def must_not_call(code, provider="", client=None):
+        raise AssertionError("已由 meta.lookup 的 MetaTube 兜底拿到，不该再打一次")
+
+    monkeypatch.setattr(web.meta, "lookup", fake_lookup)
+    monkeypatch.setattr(web.metatube, "configured", lambda: True)
+    monkeypatch.setattr(web.metatube, "scrape", must_not_call)
+
+    fresh, why = web._scrape_fresh("FC2-PPV-3087371")
+    assert why == ""
+    assert fresh["_providers"] == "metatube"
+    assert fresh["title"] == "FC2-PPV-3087371 FC2 标题"
+    assert fresh["cover_url"].endswith("x.webp")
+    assert "source" not in fresh, "技术字段不进归档记录"
+
+
 # ---------------------------------------------------------------- 归档校验与汇总（批次4）
 
 def test_verify_archive_reports_missing_and_mismatch(tmp_path, monkeypatch):

@@ -128,6 +128,27 @@ def key(code: str) -> str:
     """
     return canonical(code) or (code or "").strip().upper()
 
+
+def equivalent(a: str, b: str) -> bool:
+    """两个番号是否指同一部片。
+
+    除了大小写/分隔符差异，还要认 FC2 的两种写法：JavDB 用 `FC2-3087371`，
+    JavBus / MetaTube 用 `FC2-PPV-3087371` —— 精确匹配时不能因为 PPV 段
+    不同就把同一部片判成别的番号。
+    """
+    left = canonical(a) or normalize(a or "")
+    right = canonical(b) or normalize(b or "")
+    if not left or not right:
+        return False
+    return _comparable(left) == _comparable(right)
+
+
+def _comparable(code: str) -> str:
+    m = re.match(r"^FC2(?:-PPV)?-(\d+)$", (code or "").strip().upper())
+    if m:
+        return f"FC2-PPV-{m.group(1)}"
+    return (code or "").strip().upper()
+
 def safe_folder(code: str) -> str:
     """番号用作目录名：只留字母数字和连字符。"""
     cleaned = re.sub(r"[^0-9A-Za-z-]+", "-", code or "").strip("-")

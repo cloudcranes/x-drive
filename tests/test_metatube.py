@@ -24,6 +24,7 @@ def test_matches_requires_same_code():
     assert metatube.matches("SSIS-123", {"code": "ssis123"})
     assert not metatube.matches("SSIS-123", {"code": "SSIS-124"})
     assert not metatube.matches("", {"code": "SSIS-123"})
+    assert metatube.matches("FC2-PPV-3087371", {"code": "FC2-3087371"})
 
 
 def test_cache_merges_and_never_drops_fields(tmp_path, monkeypatch):
