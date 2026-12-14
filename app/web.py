@@ -643,7 +643,7 @@ def local_disk_inventory() -> dict:
 
 # ── 图片代理：白名单 + 本地缓存（缓存的细节都在 app/imgcache.py）
 IMG_HOSTS = ("whatslink.info", "www.whatslink.info", "jdbstatic.com", "javbus.com",
-             "www.javbus.com", "pics.dmm.co.jp", "awsimgsrc.dmm.co.jp")
+             "www.javbus.com", "pics.dmm.co.jp", "awsimgsrc.dmm.co.jp", "fc2db.net")
 IMG_TIMEOUT = 6.0
 IMG_ATTEMPTS = 3
 
@@ -4792,6 +4792,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         referer = ("https://whatslink.info/" if "whatslink" in host
                    else "https://www.javbus.com/" if "javbus" in host
+                   else "https://fc2db.net/" if "fc2db" in host
                    else "https://javdb.com/")
         req_headers = {"User-Agent": "Mozilla/5.0", "Referer": referer}
         # 4xx 立刻放弃（403/404 再试也是同一个结果）；传输错误多给几次机会 ——

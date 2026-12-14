@@ -602,6 +602,13 @@ def test_home_has_no_media_wall():
     assert 'id="feed"' in page
 
 
+def test_archive_cards_fall_back_to_cover_url():
+    """MetaTube/FC2 元数据只写 cover_url，卡片不能因为没 cover 就显示无封面。"""
+    js = script(html())
+    assert 'const coverUrl = m.cover || m.cover_url || ""' in js
+    assert "img.src = coverSrc(coverUrl)" in js
+
+
 def test_wall_cards_still_used_by_keyword_search():
     """封面卡片样式还在：关键词搜索（/api/find）复用同一套。"""
     page = html()

@@ -377,6 +377,15 @@ def test_proxy_rejects_unknown_host(server):
     assert exc.value.code == 400, "代理只放行已知图床，不做任意转发"
 
 
+def test_proxy_allows_fc2db_host(server, tmp_path, monkeypatch):
+    """FC2DB 海报由 MetaTube 补抓，白名单必须放行，否则详情页海报 400。"""
+    monkeypatch.setenv("COVER_CACHE", str(tmp_path / "covers"))
+    url = "https://img.fc2db.net/wp-content/uploads/2026/03/20112845/3087371.webp"
+    web.imgcache.put(url, b"RIFF....WEBP", "image/webp")
+    resp = get(server + "/proxy?u=" + urllib.parse.quote(url, safe=""))
+    assert resp.status == 200 and resp.read() == b"RIFF....WEBP"
+
+
 def test_proxy_serves_from_cache(server, tmp_path, monkeypatch):
     """命中缓存就不再打上游：图床握手不稳，一张图只该成功取一次。"""
     monkeypatch.setenv("COVER_CACHE", str(tmp_path / "covers"))

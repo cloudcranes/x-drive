@@ -2093,7 +2093,8 @@ function card(t) {
   const node = el("article", "card poster-card");
 
   const cover = el("div", "card-cover");
-  if (m.cover) {
+  const coverUrl = m.cover || m.cover_url || "";
+  if (coverUrl) {
     cover.classList.add("has-cover");
     const img = el("img");
     img.loading = "lazy";
@@ -2105,7 +2106,7 @@ function card(t) {
       img.remove();
       if (!cover.firstChild) cover.append(el("span", "card-ph", "NO COVER"));
     });
-    img.src = coverSrc(m.cover);
+    img.src = coverSrc(coverUrl);
     img.alt = "";
     cover.append(img);
   } else {
@@ -3434,9 +3435,10 @@ function renderContinue() {
     cardEl.type = "button";
     const cover = el("div", "continue-cover");
     const m = t.meta || {};
-    if (m.cover) {
+    const coverUrl = m.cover || m.cover_url || "";
+    if (coverUrl) {
       const img = el("img");
-      img.src = coverSrc(m.cover);
+      img.src = coverSrc(coverUrl);
       img.alt = "";
       img.loading = "lazy";
       img.decoding = "async";
@@ -3601,14 +3603,16 @@ function setResHint(text, kind) {
 }
 
 function resMetaCard(code, info) {
-  if (!info || !(info.title || info.cover)) return null;
+  if (!info) return null;
+  const coverUrl = info.cover || info.cover_url || "";
+  if (!(info.title || coverUrl)) return null;
   const box = el("div", "res-meta");
-  if (info.cover) {
+  if (coverUrl) {
     const img = el("img");
     img.alt = code;
     img.loading = "lazy";
     img.addEventListener("error", () => img.remove());
-    img.src = coverSrc(info.cover);
+    img.src = coverSrc(coverUrl);
     box.append(img);
   }
   const meta = el("div");
@@ -5234,12 +5238,13 @@ function showDetail(code, info) {
   panel.append(head);
 
   const top = el("div", "dtop");
-  if (info.cover) {
+  const coverUrl = info.cover || info.cover_url || "";
+  if (coverUrl) {
     const img = el("img", "dcover");
     img.alt = code;
     // 取不到封面就整块不显示：破图标 + alt 文字比没有图更难看
     img.addEventListener("error", () => img.remove());
-    img.src = coverSrc(info.cover);
+    img.src = coverSrc(coverUrl);
     top.append(img);
   }
   const metaBox = el("div", "dmeta");

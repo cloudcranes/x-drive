@@ -27,8 +27,8 @@ from telegram import Message, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import (added, cloudadd, codes, core, logbuf, meta, metadata, metrics, metatube,
-               storage, retry, settings as settings_mod, sources, store,
+from . import (added, cloudadd, codes, core, coverstore, logbuf, meta, metadata, metrics,
+               metatube, storage, retry, settings as settings_mod, sources, store,
                whatslink, workspace, xunleipan)
 
 log = logging.getLogger("x-drive")
@@ -686,6 +686,10 @@ async def run_task(
                     infohash=str(extra.get("infohash") or ""))
                 core.update_state(cfg.state_path, {folder: record})
                 state[folder] = record
+                # 与网页路径一致：归档落盘后立刻把封面/预览图回源进 R2。
+                # 以前只有网页路径调这里，bot 归档要等 30 分钟一轮的 warmer，
+                # 期间页面直接请求 R2 链接会 404 并被 Cloudflare 缓存住。
+                coverstore.warm_meta(record.get("meta") or {})
                 task_event(cfg, job_id, "done",
                            f"{folder} · {core.human_size(int(rec.get('size') or 0))} · 云盘")
 

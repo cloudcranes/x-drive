@@ -347,3 +347,7 @@ def test_web_and_bot_share_the_same_helpers():
     for fn in (web._finish_cloud, main.run_task):
         assert "cloudadd.build_record" in inspect.getsource(fn), \
             f"{fn.__name__} 没有复用共享的记录组装"
+    # 归档落盘后都要预热 R2：bot 路径以前漏了，新归档封面在 warmer 跑之前直接 404
+    for fn in (web._finish_cloud, main.run_task):
+        assert "coverstore.warm_meta" in inspect.getsource(fn), \
+            f"{fn.__name__} 归档后没有把封面预热进 R2"
