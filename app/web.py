@@ -858,14 +858,23 @@ def xlp_auth_status(refresh: bool = False) -> dict:
     if exp:
         out["expires_in"] = int(exp - time.time())
     if refresh:
+        if not out["has_refresh"]:
+            out["error"] = "缺少 refresh_token，无法续期"
+            return out
         try:
-            res = xunleipan.auto_refresh()
+            # force：用户明确点了「立即续期」，即使 token 的 exp 读不出来或
+            # 本地判断没到续期窗口，也要真的拿 refresh_token 去换一次
+            res = xunleipan.auto_refresh(force=True)
+            if res.get("skipped"):
+                out["error"] = res.get("reason") or "未续期"
+                return out
             out["ok"] = True
-            out["detail"] = ("已续期" if not res.get("skipped") else "未临近过期，无需续期")
+            out["detail"] = "已续期"
             if res.get("rotated"):
                 out["detail"] += "（refresh_token 也已轮换并写回）"
             exp = xunleipan._token_expiry(str(get_setting("XLPAN_TOKEN") or ""))
-            out["expires_in"] = int(exp - time.time()) if exp else 0
+            out["expires_in"] = (int(exp - time.time()) if exp
+                                 else int(res.get("expires_in") or 0))
         except Exception as exc:                # noqa: BLE001
             out["error"] = str(exc)[:200]
             return out

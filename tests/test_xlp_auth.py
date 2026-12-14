@@ -221,3 +221,69 @@ def test_auto_refresh_is_serialized_under_concurrency(monkeypatch):
     assert len(calls) == 1, "只允许一次真实续期，第二次必须重新判定为未临近过期"
     assert sum(1 for o in outs if o.get("skipped") is False) == 1
     assert sum(1 for o in outs if o.get("skipped") is True) == 1
+
+
+# ---------------------------------------------------------------- 强制续期（界面按钮）
+
+def test_auto_refresh_force_bypasses_expiry_and_cooldown(monkeypatch):
+    """「立即续期」不能被 exp 读不出或失败冷却挡住：用户点了就真的去换。"""
+    _env(monkeypatch, token="not-a-jwt", refresh="old-rt")
+    monkeypatch.setattr(xunleipan, "_REFRESH_FAILED_AT", time.time())
+    calls = []
+
+    def fake_refresh(client=None):
+        calls.append("refresh")
+        return {"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 43200}
+
+    monkeypatch.setattr(xunleipan, "refresh_access_token", fake_refresh)
+    store = {}
+    import app.web as web_mod
+    monkeypatch.setattr(web_mod, "set_settings",
+                        lambda u: store.update(u) or {"ok": True, "saved": list(u)})
+    monkeypatch.setattr(web_mod, "get_setting",
+                        lambda k, d=None: store.get(k, d if d is not None else ""))
+    out = xunleipan.auto_refresh(force=True)
+    assert calls == ["refresh"], "force 必须绕过 _needs_refresh 与冷却"
+    assert out["ok"] and out["skipped"] is False and out["rotated"] is True
+    assert store["XLPAN_TOKEN"] == "new-at"
+    assert store["XLPAN_REFRESH_TOKEN"] == "new-rt"
+
+
+def test_xlp_auth_status_refresh_forces_renewal(monkeypatch):
+    """刷新按钮传 force=True，续期成功报「已续期」并回显新有效期。"""
+    import app.web as web_mod
+    values = {"XLPAN_CLIENT_ID": "cid", "XLPAN_TOKEN": "not-a-jwt",
+              "XLPAN_REFRESH_TOKEN": "rt", "XLPAN_DEVICE_ID": "wdi10.x",
+              "XLPAN_CAPTCHA_TOKEN": ""}
+    monkeypatch.setattr(web_mod, "get_setting",
+                        lambda k, d=None: values.get(k, d if d is not None else ""))
+    monkeypatch.setattr(xunleipan, "_setting", lambda k: values.get(k, ""))
+    seen = []
+
+    def fake_auto_refresh(**kw):
+        seen.append(kw)
+        values["XLPAN_TOKEN"] = _jwt(int(time.time()) + 3600)
+        return {"ok": True, "skipped": False, "rotated": True, "expires_in": 43200}
+
+    monkeypatch.setattr(xunleipan, "auto_refresh", fake_auto_refresh)
+    out = web_mod.xlp_auth_status(refresh=True)
+    assert seen == [{"force": True}]
+    assert out["ok"] is True
+    assert out["detail"].startswith("已续期") and "轮换" in out["detail"]
+    assert 3500 < out["expires_in"] <= 3600
+
+
+def test_xlp_auth_status_refresh_without_refresh_token_errors(monkeypatch):
+    """没有 refresh_token 就别假装续期成功，直接报缺什么。"""
+    import app.web as web_mod
+    values = {"XLPAN_CLIENT_ID": "cid", "XLPAN_TOKEN": "not-a-jwt",
+              "XLPAN_REFRESH_TOKEN": "", "XLPAN_DEVICE_ID": "wdi10.x",
+              "XLPAN_CAPTCHA_TOKEN": ""}
+    monkeypatch.setattr(web_mod, "get_setting",
+                        lambda k, d=None: values.get(k, d if d is not None else ""))
+    monkeypatch.setattr(xunleipan, "_setting", lambda k: values.get(k, ""))
+    called = []
+    monkeypatch.setattr(xunleipan, "auto_refresh", lambda **kw: called.append(kw))
+    out = web_mod.xlp_auth_status(refresh=True)
+    assert out["ok"] is False and "refresh_token" in out["error"]
+    assert called == []

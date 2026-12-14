@@ -539,26 +539,32 @@ def refresh_loop(interval: float | None = None, lead: float | None = None,
         sleep(every)
 
 
-def auto_refresh(*, client=None) -> dict:
+def auto_refresh(*, client=None, force: bool = False) -> dict:
     """过期自动续期，并把新 token 写回设置。返回续期结果（没过期则 skipped=True）。
+
+    force=True 给界面的「立即续期」用：跳过「是否临近过期」与失败冷却，直接
+    拿 refresh_token 换一次。access_token 若不是带 exp 的 JWT，_token_expiry
+    返回 0，_needs_refresh 恒为 False —— 自动路径不续是对的（不知道何时过期），
+    但用户明确点了续期、且真实接口已经 401 时，不能回一句「无需续期」什么都不做。
 
     全程持 `_REFRESH_LOCK`：并发的第二个调用者拿到锁后会**重新**判断
     `_needs_refresh()`（此时 token 已被上一个线程续好），直接走 skipped 分支，
     绝不会拿同一个一次性 refresh_token 再消费一次。
     """
     with _REFRESH_LOCK:
-        return _auto_refresh_locked(client=client)
+        return _auto_refresh_locked(client=client, force=force)
 
 
-def _auto_refresh_locked(*, client=None) -> dict:
+def _auto_refresh_locked(*, client=None, force: bool = False) -> dict:
     """`auto_refresh` 的实际实现。**调用方必须已持有 `_REFRESH_LOCK`。**"""
     global _REFRESH_FAILED_AT
-    if not _needs_refresh():
-        return {"ok": True, "skipped": True, "reason": "access_token 未临近过期"}
-    if _refresh_failed_recently():
-        # 刚续期失败过，冷却期内不再试 —— 每次请求都白跑一次续期没有意义
-        return {"ok": False, "skipped": True,
-                "reason": f"上次续期失败，冷却中（{int(REFRESH_COOLDOWN)} 秒）"}
+    if not force:
+        if not _needs_refresh():
+            return {"ok": True, "skipped": True, "reason": "access_token 未临近过期"}
+        if _refresh_failed_recently():
+            # 刚续期失败过，冷却期内不再试 —— 每次请求都白跑一次续期没有意义
+            return {"ok": False, "skipped": True,
+                    "reason": f"上次续期失败，冷却中（{int(REFRESH_COOLDOWN)} 秒）"}
     try:
         out = refresh_access_token(client=client)
     except Exception as exc:                    # noqa: BLE001
