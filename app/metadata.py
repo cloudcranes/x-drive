@@ -399,6 +399,10 @@ def write_sidecar(work: Path, record: dict, files: list[Path], code: str = "",
     return {"written": written, "failed": failed}
 
 
+_IMAGE_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+
 def fetch_image(url: str, limit: int = 12 << 20, timeout: float = 20.0) -> bytes:
     """取封面。不信任大小，超过 limit 就放弃 —— 不要为一张图把内存吃掉。"""
     import urllib.request
@@ -406,7 +410,9 @@ def fetch_image(url: str, limit: int = 12 << 20, timeout: float = 20.0) -> bytes
     if not str(url or "").lower().startswith(("http://", "https://")):
         return b""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        # 带浏览器 UA：FC2DB 等图床会拒绝 urllib 默认的 Python-urllib UA（403）
+        req = urllib.request.Request(url, headers={"User-Agent": _IMAGE_UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read(limit + 1)
     except Exception as exc:
         log.info("取封面失败 %s：%s", url, exc)

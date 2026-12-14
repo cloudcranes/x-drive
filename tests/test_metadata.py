@@ -57,6 +57,31 @@ def test_manifest_lists_files_without_self_reference(tmp_path):
     assert out["media"]["duration"] == 7200
 
 
+def test_fetch_image_sends_browser_user_agent(monkeypatch):
+    """图床会拒绝 urllib 默认 UA（FC2DB 实测 403），取封面必须带浏览器 UA。"""
+    import urllib.request
+
+    seen = {}
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def read(self, n):
+            return b"img"
+
+    def fake_urlopen(req, timeout=0):
+        seen["ua"] = req.get_header("User-agent")
+        return Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert metadata.fetch_image("https://example.com/x.webp") == b"img"
+    assert "Mozilla" in (seen["ua"] or "")
+
+
 def test_write_sidecar_reports_failures_without_raising(tmp_path):
     work = tmp_path / "w"
     work.mkdir()
