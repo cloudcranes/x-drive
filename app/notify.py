@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -24,8 +25,11 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 DEDUPE_WINDOW = float(os.getenv("NOTIFY_DEDUPE_WINDOW", "1800") or 1800)
 PROXY = os.getenv("TELEGRAM_PROXY", "") or os.getenv("HTTPS_PROXY", "")
 
-# 最近发过的事件：事件键 → 时间。放内存即可，重启后重发一条不算事故
+# 最近发过的事件：事件键 → 时间。放内存即可，重启后重发一条不算事故。
+# 长期运行时订阅/任务换得快，键会一直堆；超过 MAX 就按时间淘汰最旧的。
 _SENT: dict[str, float] = {}
+_SENT_LOCK = threading.Lock()
+_SENT_MAX = 512
 
 
 def configured() -> bool:
@@ -38,7 +42,18 @@ def _dedupe_key(kind: str, subject: str) -> str:
 
 def _dedupe_clear(kind: str, subject: str) -> None:
     """忘掉一条去重记录：修好之后，下一次真出问题还能再提醒一次。"""
-    _SENT.pop(_dedupe_key(kind, subject), None)
+    with _SENT_LOCK:
+        _SENT.pop(_dedupe_key(kind, subject), None)
+
+
+def _prune_locked(now: float) -> None:
+    """持锁时调用：先清过期键，仍超上限再按时间淘汰最旧的。"""
+    for key, ts in list(_SENT.items()):
+        if now - ts >= DEDUPE_WINDOW:
+            _SENT.pop(key, None)
+    while len(_SENT) > _SENT_MAX:
+        oldest = min(_SENT.items(), key=lambda kv: kv[1])[0]
+        _SENT.pop(oldest, None)
 
 
 def _post(text: str, timeout: float = 10.0) -> bool:
@@ -71,12 +86,18 @@ def notify(kind: str, subject: str, text: str, now: float | None = None,
         return False
     now = time.time() if now is None else now
     key = _dedupe_key(kind, subject)
-    last = _SENT.get(key)
-    if not force and last is not None and now - last < DEDUPE_WINDOW:
-        return False
-    if _post(text):
+    with _SENT_LOCK:
+        last = _SENT.get(key)
+        if not force and last is not None and now - last < DEDUPE_WINDOW:
+            return False
+        # 先占位再发：并发调用时只有一个线程能真正发出，避免同一事件双发
         _SENT[key] = now
+        _prune_locked(now)
+    if _post(text):
         return True
+    with _SENT_LOCK:
+        if _SENT.get(key) == now:
+            _SENT.pop(key, None)
     return False
 
 
@@ -164,4 +185,5 @@ def xlp_auth_ok() -> None:
 
 def reset_dedupe() -> None:
     """测试用：清掉去重记忆。"""
-    _SENT.clear()
+    with _SENT_LOCK:
+        _SENT.clear()

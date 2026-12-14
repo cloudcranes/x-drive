@@ -25,3 +25,12 @@ __pycache__/
 data/
 .env
 .env.local
+
+# 临时调试脚本：曾写死迅雷 JWT/refresh_token 明文。绝不入库。
+fix_chain.py
+repro_api.py
+repro_api2.py
+repro_parse.py
+try_captcha.py
+try_captcha2.py
+try_refresh_new.py

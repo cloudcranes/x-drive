@@ -18,6 +18,8 @@ import time
 
 import httpx
 
+from urllib.parse import quote, urlencode
+
 from . import settings as settings_mod
 
 log = logging.getLogger("x-drive.javbus")
@@ -60,6 +62,14 @@ async def _get(client: httpx.AsyncClient | None, path: str) -> object | None:
     finally:
         if owned:
             await own_client.aclose()
+
+
+def _int(value, default: int = 0) -> int:
+    """接口字段转 int：`"1,234"`、`None`、`""` 都不该把整条元数据搞崩。"""
+    try:
+        return int(str(value).replace(",", "").strip() or default)
+    except (TypeError, ValueError):
+        return default
 
 
 def _dims(value) -> str:
@@ -107,8 +117,8 @@ def normalize_movie(raw: dict) -> dict:
         # 也常常是空的）—— 所以界面上「评分」「简介」两行多半不显示，
         # 那是源站能力边界，不是程序漏了。
         "review": "",
-        "want": int(raw.get("want") or 0),                   # 想看人数
-        "liked": int(raw.get("like") or 0),                  # 收藏人数
+        "want": _int(raw.get("want")),                       # 想看人数
+        "liked": _int(raw.get("like")),                      # 收藏人数
         "source": "javbus",
         "gid": str(raw.get("gid") or ""),
         "uc": str(raw.get("uc") or ""),
@@ -120,11 +130,11 @@ async def movie(code: str, client: httpx.AsyncClient | None = None) -> dict | No
     code = (code or "").strip()
     if not code:
         return None
-    data = await _get(client, f"/api/movies/{code}")
+    data = await _get(client, f"/api/movies/{quote(code, safe='')}")
     if not isinstance(data, dict) or not data.get("id"):
         return None
     info = normalize_movie(data)
-    info["url"] = f"{base()}/api/movies/{code}"
+    info["url"] = f"{base()}/api/movies/{quote(code, safe='')}"
     info["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     return info
 
@@ -135,7 +145,7 @@ def normalize_magnet(raw: dict) -> dict | None:
         return None
     return {
         "magnet": link,
-        "size_bytes": int(raw.get("numberSize") or 0),
+        "size_bytes": _int(raw.get("numberSize")),
         "size_text": (raw.get("size") or "").strip(),
         "is_hd": bool(raw.get("isHD")),
         "has_subtitle": bool(raw.get("hasSubtitle")),
@@ -149,7 +159,7 @@ async def magnets(code: str, gid: str, uc: str,
     """磁力列表。必须先拿到详情里的 gid/uc，缺一不可。"""
     if not code or gid == "" or uc == "":
         return []
-    data = await _get(client, f"/api/magnets/{code}?gid={gid}&uc={uc}")
+    data = await _get(client, f"/api/magnets/{quote(code, safe='')}?{urlencode({'gid': gid, 'uc': uc})}")
     if not isinstance(data, list):
         return []
     out = []
@@ -232,8 +242,9 @@ async def list_movies(filter_type: str, filter_value: str, page: int = 1,
     """演员（star）或系列（series）的作品列表，只取有磁力的。"""
     if not filter_type or not filter_value:
         return []
-    path = (f"/api/movies?filterType={filter_type}"
-            f"&filterValue={filter_value}&magnet=all&page={int(page)}")
+    path = "/api/movies?" + urlencode({
+        "filterType": filter_type, "filterValue": filter_value,
+        "magnet": "all", "page": int(page)})
     return parse_movies(await _get(client, path))
 
 
@@ -241,10 +252,10 @@ async def search(keyword: str, page: int = 1,
                  client: httpx.AsyncClient | None = None) -> list[dict]:
     if not keyword:
         return []
-    from urllib.parse import quote
-    path = "/api/movies/search?keyword=" + quote(keyword)
+    params = {"keyword": keyword}
     if int(page) > 1:
-        path += f"&page={int(page)}"
+        params["page"] = int(page)
+    path = "/api/movies/search?" + urlencode(params)
     return parse_movies(await _get(client, path))
 
 

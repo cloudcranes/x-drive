@@ -92,16 +92,16 @@ CloudDrive2 接收文件后仍需向云盘上传。程序等待 `GetUploadFileLi
 git clone https://github.com/cloudcranes/x-drive /opt/x-drive
 cd /opt/x-drive
 cp .env.example .env && $EDITOR .env      # 填 token、ALLOWED_USER_IDS、CD2_URL、CD2_USER、CD2_PASSWORD
-docker compose pull && docker compose up -d
+docker compose up -d --build
 docker compose exec web python -m app.allinone --check
 ```
 
 镜像由 GitHub Actions 构建推送到 `ghcr.io/cloudcranes/x-drive`，内含必需的 CloudDrive2 gRPC 依赖。
 
 只有**一个容器**：`python -m app.allinone` 在主线程跑 bot 长轮询、在后台线程跑网页看板。
-两半共享同一份 `/data`（任务表、状态、日志），所以合并后行为与原来拆两个容器时一致；
-区别只在故障域 —— 任一半异常退出，容器整份退出并由 `restart: unless-stopped` 拉起。
-只想起一半时仍可单独跑 `python -m app.main`（仅 bot）或 `python -m app.web`（仅网页）。
+两半共享同一份 `/data`（任务表、状态、日志），所以合并后行为与原来拆两个容器时一致。
+网页线程异常仍会让容器整份退出（避免半死状态）；Telegram 网络异常时 bot 循环会退避重试，
+网页继续服务，容器不会被反复重启。只想起一半时仍可单独跑 `python -m app.main`（仅 bot）或 `python -m app.web`（仅网页）。
 
 ### 容器内验收（部署前必跑）
 
@@ -347,6 +347,7 @@ CloudDrive2 是唯一存储后端，通过 gRPC 连接（默认 `19798`，与 CD
 
 ![看板](docs/preview.jpg)
 
+看板默认只监听 `127.0.0.1`。手机/局域网访问需在 `.env` 设 `WEB_BIND=0.0.0.0`，并同时设置 `WEB_AUTH=用户名:密码`（否则同网段任何人都能打开设置、删归档）。
 登录用 `WEB_AUTH=用户名:密码`，成功后下发 `HttpOnly` 签名 cookie（7 天），右上角可退出。未登录访问页面返回登录页，访问 `/api/*` 返回 401 JSON；`Authorization: Basic` 仍支持，方便脚本调用。
 
 ## 元数据
@@ -611,4 +612,4 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 | `app/allinone.py` | 单容器入口：网页跑后台线程，bot 长轮询占主线程 |
 | `app/web.py` + `templates/index.html` | 零依赖看板 + 后台任务（新版 Vue3 看板；旧版 `webui.html` 留在 `/legacy`） |
 
-共 266 个测试，`python -m pytest tests -q` 约 50 秒跑完。`tests/bench.py` 是本地计算基准。
+共 1451 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。

@@ -263,9 +263,28 @@ _CAST = {
 
 
 def _coerce(kind: str, value):
-    """把任意来源的值（环境变量字符串 / JSON 里的值）转成声明类型。"""
+    """把任意来源的值（环境变量字符串 / JSON 里的值）转成声明类型。
+
+    P2-5：int 字段收到小数（如前端 v-model.number 把 1.5 送进来）时不静默
+    截断成 1，而是抛 ValueError，由上层转成「保存失败：X 需要整数」的可见
+    错误。以前 int(1.5)=1 会让用户以为存进去了，其实被悄悄改了值。
+    """
     if kind == "bool":
         return _CAST["bool"](value)
+    if kind == "int":
+        # 是 float 或带小数点的字符串就拒绝，避免静默丢精度
+        if isinstance(value, float):
+            if not value.is_integer():
+                raise ValueError(f"整数项收到小数 {value!r}，需填整数")
+            return int(value)
+        if isinstance(value, str):
+            s = value.strip()
+            if s and ("." in s or "e" in s.lower()):
+                f = float(s)
+                if not f.is_integer():
+                    raise ValueError(f"整数项收到小数 {value!r}，需填整数")
+                return int(f)
+        return int(value)
     return _CAST[kind](value)
 
 
@@ -368,14 +387,23 @@ class Settings:
         spec = SETTINGS_SPEC.get(key)
         if spec is None:
             return False
+        # 密钥项：网页拿到的永远是空值（见 snapshot），提交上来也是空串。
+        # 空串代表「不改」，绝不能把已配置的 token/密码覆盖成空 —— 否则
+        # 前端全量提交一次 draft 就会把所有密钥清空（且不可恢复）。
+        if spec.get("secret") and (value is None or str(value).strip() == ""):
+            return True
         try:
             coerced = _coerce(spec["type"], value)
         except (TypeError, ValueError):
             return False
         try:
-            data = self._store.state_get(SETTINGS_KEY)
-            data[key] = coerced
-            self._store.state_put({SETTINGS_KEY: data})
+            def _apply(data: dict) -> dict:
+                data[key] = coerced
+                return data
+            # state_mutate 在一个 BEGIN IMMEDIATE 事务里读-改-写：
+            # 既避免与 bot 进程并发写回 token 时互相覆盖，也保证读到的
+            # 是库里的真实当前值（哪怕整体 JSON 曾损坏也不会被整包清空）。
+            self._store.state_mutate(SETTINGS_KEY, _apply)
         except Exception:
             return False
         with self._lock:
@@ -383,14 +411,48 @@ class Settings:
         return True
 
     # ---- 批量写（网页一次保存多个）
-    def set_many(self, updates: dict) -> dict:
-        ok, failed = {}, {}
+    def set_many(self, updates: dict, *, atomic: bool = False) -> dict:
+        """批量设置。默认逐项写（兼容旧调用）；atomic=True 时先整体校验，
+        任何一项不合法都不落库，避免设置页批量保存出现「一半生效一半失败」。"""
+        if not atomic:
+            ok, failed = {}, {}
+            for key, value in updates.items():
+                if self.set(key, value):
+                    ok[key] = True
+                else:
+                    failed[key] = "类型不匹配或写库失败"
+            return {"ok": failed == {}, "saved": sorted(ok), "failed": failed}
+
+        prepared: dict = {}
+        failed: dict = {}
         for key, value in updates.items():
-            if self.set(key, value):
-                ok[key] = True
-            else:
-                failed[key] = "类型不匹配或写库失败"
-        return {"ok": failed == {}, "saved": sorted(ok), "failed": failed}
+            spec = SETTINGS_SPEC.get(key)
+            if spec is None:
+                failed[key] = "未知设置项"
+                continue
+            if spec.get("secret") and (value is None or str(value).strip() == ""):
+                continue
+            try:
+                prepared[key] = _coerce(spec["type"], value)
+            except (TypeError, ValueError):
+                failed[key] = "类型不匹配"
+        if failed:
+            return {"ok": False, "saved": [], "failed": failed}
+        if not prepared:
+            return {"ok": True, "saved": [], "failed": {}}
+
+        def _apply(data: dict) -> dict:
+            data.update(prepared)
+            return data
+
+        try:
+            self._store.state_mutate(SETTINGS_KEY, _apply)
+        except Exception:
+            return {"ok": False, "saved": [], "failed": {k: "写库失败" for k in prepared}}
+        with self._lock:
+            for key in prepared:
+                self._cache.pop(key, None)
+        return {"ok": True, "saved": sorted(prepared), "failed": {}}
 
 
 # 环境变量读取：独立成函数便于测试替换。

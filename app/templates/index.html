@@ -7,7 +7,9 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>✕</text></svg>">
   <!-- ponytail: 零构建单文件（CDN Vue3 + Tailwind），换来的代价是首屏要拉两个 CDN 且不可离线；需要离线/内网部署时改成本地 vendor 脚本。 -->
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
+  <!-- P2-1：Vue 锁定到具体补丁版本（3.4.38），避免 vue@3 的次版本漂移带来行为变化；
+       crossorigin=anonymous 让 CDN 响应走 CORS 缓存。 -->
+  <script src="https://cdn.jsdelivr.net/npm/vue@3.4.38/dist/vue.global.prod.js" crossorigin="anonymous"></script>
   <style>
     body { background:#07090e; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif; }
     .glass-nav { background:rgba(11,15,25,.88); backdrop-filter:blur(16px); border-bottom:1px solid rgba(255,255,255,.08); }
@@ -47,14 +49,46 @@
       padding:3px 10px; border-radius:8px; background:rgba(0,0,0,.65); color:#94a3b8;
       font-size:10px; font-family:ui-monospace,SFMono-Regular,monospace; letter-spacing:.1em;
       border:1px solid rgba(148,163,184,.3); pointer-events:none; backdrop-filter:blur(2px); white-space:nowrap; }
+    /* ── 移动端优先：底部 Tab / 统计 chips / 继续观看卡带 ───────── */
+    .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    .stat-chip {
+      display:inline-flex; align-items:center; gap:4px; white-space:nowrap; flex:none;
+      padding:4px 7px; border-radius:9999px; font-size:10.5px; line-height:1;
+      background:#0c101a; border:1px solid rgba(255,255,255,.07); color:#cbd5e1;
+    }
+    .stat-chip b { font-family:ui-monospace,SFMono-Regular,monospace; color:#e2e8f0; }
+    .rail-scroll { scrollbar-width:none; -ms-overflow-style:none; }
+    .rail-scroll::-webkit-scrollbar { display:none; }
+    .bottom-tab { transition: color .18s ease, background .18s ease; }
+    .bottom-tab-active { color:#38bdf8; }
+    .bottom-tab-active .tab-ico { background:rgba(56,189,248,.14); border-color:rgba(56,189,248,.35); }
+    /* 移动端卡片：单列横向布局，封面 96px，文字区至少 12px */
+    @media (max-width: 767px) {
+      .lib-card { flex-direction: row !important; }
+      .lib-card-cover { width: 104px !important; flex: 0 0 104px !important; aspect-ratio: 3 / 4 !important; height: auto !important; }
+      .lib-card-body { min-width: 0; }
+    }
   </style>
 </head>
 <body class="min-h-screen">
+<!-- 图标精灵：内联 SVG，避免 emoji 在部分 Android/WebView 字体缺失时变成方框 -->
+<svg width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
+  <symbol id="i-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4" cy="6" r="1.2"/><circle cx="4" cy="12" r="1.2"/><circle cx="4" cy="18" r="1.2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5L19 10h-6.5L13 2Z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.5 5.2A10.6 10.6 0 0 1 12 5c6 0 9.5 7 9.5 7a17.6 17.6 0 0 1-2.2 3.1M6.3 6.3A17.2 17.2 0 0 0 2.5 12s3.5 7 9.5 7a10.5 10.5 0 0 0 4.2-.9"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.4.6L12.4 7H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+</svg>
 <div id="app" class="min-h-screen flex flex-col">
 
   <!-- ── 顶栏（悬浮胶囊）─────────────────────────────── -->
   <header class="fixed top-0 inset-x-0 z-50 px-3 md:px-6 pt-3">
-    <div class="nav-capsule mx-auto max-w-[1400px] rounded-2xl md:rounded-full flex items-center gap-2 md:gap-3 pl-2.5 pr-2 py-2 md:pl-4 md:pr-2.5">
+    <div class="nav-capsule mx-auto max-w-[1400px] rounded-2xl md:rounded-full flex flex-wrap items-center gap-2 md:gap-3 pl-2.5 pr-2 py-2 md:pl-4 md:pr-2.5">
       <!-- 品牌 -->
       <div class="flex items-center gap-2.5 cursor-pointer shrink-0 group" @click="go('library')">
         <div class="nav-logo-ring w-9 h-9 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center font-bold text-white text-sm">X</div>
@@ -67,11 +101,11 @@
       <div class="hidden md:block w-px h-6 bg-white/10 shrink-0"></div>
 
       <!-- 主导航 -->
-      <nav class="nav-scroll flex items-center gap-1 overflow-x-auto flex-1 min-w-0">
+      <nav class="nav-scroll hidden md:flex items-center gap-1 overflow-x-auto flex-1 min-w-0 order-last basis-full xl:order-none xl:basis-auto">
         <button v-for="p in pages" :key="p.id" @click="go(p.id)"
           :class="['nav-pill px-2.5 md:px-3.5 py-1.5 rounded-full text-xs md:text-sm font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0',
                    page === p.id ? 'nav-pill-active' : 'text-slate-400 hover:text-slate-100 hover:bg-white/5']">
-          <span class="text-sm leading-none">{{ p.icon }}</span>
+          <svg class="w-4 h-4 md:w-3.5 md:h-3.5" aria-hidden="true"><use :href="'#' + p.icon"/></svg>
           <span>{{ p.name }}</span>
           <span v-if="p.badge" class="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800/80 text-slate-400 font-mono leading-none">{{ p.badge }}</span>
         </button>
@@ -79,32 +113,36 @@
 
       <!-- 右侧操作区 -->
       <div class="flex items-center gap-1.5 md:gap-2 shrink-0">
-        <button @click="mSearch = true" class="sm:hidden nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 border border-slate-700/60 text-slate-300 flex items-center justify-center" aria-label="搜索">🔍</button>
+        <button @click="mSearch = true" class="sm:hidden nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 border border-slate-700/60 text-slate-300 flex items-center justify-center" aria-label="搜索"><svg class="w-4 h-4" aria-hidden="true"><use href="#i-search"/></svg></button>
         <div class="relative hidden sm:block w-44 md:w-64">
-          <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500 text-xs">🔍</span>
+          <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500"><svg class="w-3.5 h-3.5" aria-hidden="true"><use href="#i-search"/></svg></span>
           <input v-model="q" type="text" placeholder="搜索番号 / 标题 / 演员"
             class="w-full pl-8 pr-6 py-1.5 bg-slate-900/80 border border-slate-800 rounded-full text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/30 transition">
-          <span v-if="q" @click="q=''" class="absolute inset-y-0 right-0 pr-2.5 flex items-center cursor-pointer text-slate-500 hover:text-slate-300 text-xs">✕</span>
+          <span v-if="q" @click="q=''" role="button" tabindex="0" aria-label="清空搜索" @keydown.enter.prevent="q=''" @keydown.space.prevent="q=''" class="absolute inset-y-0 right-0 pr-2.5 flex items-center cursor-pointer text-slate-500 hover:text-slate-300 text-xs">✕</span>
         </div>
         <button @click="togglePrivacy" :class="['nav-icobtn w-9 h-9 rounded-full border flex items-center justify-center text-xs',
                  privacyCovers ? 'bg-sky-950/60 border-sky-800/60 text-sky-400' : 'bg-slate-800/70 border-slate-700/60 text-slate-400 hover:bg-slate-700/70']"
-          :title="privacyCovers ? '封面已打码，点击取消' : '封面未打码，点击开启'" id="privacy-toggle">🫥</button>
+          :title="privacyCovers ? '封面已打码，点击取消' : '封面未打码，点击开启'" id="privacy-toggle"
+          :aria-pressed="privacyCovers" aria-label="隐私模糊">
+          <svg class="w-4 h-4" aria-hidden="true"><use :href="privacyCovers ? '#i-eye-off' : '#i-eye'"/></svg>
+        </button>
         <div :class="['hidden sm:flex items-center gap-1.5 text-[10px] font-mono px-2.5 h-9 rounded-full border',
                      online ? 'text-emerald-400 bg-emerald-950/30 border-emerald-900/50' : 'text-rose-400 bg-rose-950/30 border-rose-900/50']">
           <span :class="['w-1.5 h-1.5 rounded-full', online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500']"></span>
           <span>{{ online ? 'ONLINE' : 'OFFLINE' }}</span>
         </div>
-        <button @click="reload" class="nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 hover:bg-slate-700/70 border border-slate-700/60 text-slate-300 flex items-center justify-center text-sm" title="刷新数据">⟳</button>
+        <button @click="reload" class="nav-icobtn w-9 h-9 rounded-full bg-slate-800/70 hover:bg-slate-700/70 border border-slate-700/60 text-slate-300 flex items-center justify-center" title="刷新数据" aria-label="刷新数据"><svg class="w-4 h-4" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
     </div>
   </header>
 
-  <main class="flex-1 w-full mx-auto max-w-7xl px-4 md:px-6 pb-6 pt-[84px] md:pt-[92px]">
+  <main class="flex-1 w-full mx-auto max-w-7xl px-4 md:px-6 md:pb-6 pt-[84px] md:pt-[128px] xl:pt-[92px]" :class="page === 'settings' && settingsDirty ? 'pb-44' : 'pb-28'">
     <div v-if="err" class="mb-4 px-4 py-3 rounded-lg bg-rose-950/50 border border-rose-900/60 text-rose-300 text-xs">{{ err }}</div>
 
     <!-- ── 页 1：媒体库 ─────────────────────────────── -->
     <section v-if="page === 'library'" class="space-y-5">
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <!-- 桌面统计卡 -->
+      <div class="hidden md:grid grid-cols-4 gap-3">
         <div class="card-dark rounded-xl p-4">
           <div class="text-[11px] text-slate-400">归档作品</div>
           <div class="text-2xl font-bold font-mono text-slate-100 mt-1">{{ stats.tasks || 0 }}</div>
@@ -120,6 +158,37 @@
         <div class="card-dark rounded-xl p-4">
           <div class="text-[11px] text-slate-400">在传任务</div>
           <div class="text-2xl font-bold font-mono text-emerald-400 mt-1">{{ activeJobs.length }} <span class="text-xs text-slate-500 font-normal">个</span></div>
+        </div>
+      </div>
+      <!-- 移动端统计 chips：一行横滑，把首屏还给内容 -->
+      <div class="md:hidden rail-scroll flex gap-1.5 overflow-x-auto -mx-4 px-4">
+        <span class="stat-chip"><svg class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"><use href="#i-film"/></svg> <b>{{ stats.tasks || 0 }}</b> 作品</span>
+        <span class="stat-chip"><svg class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"><use href="#i-folder"/></svg> <b>{{ stats.files || 0 }}</b> · <b>{{ stats.size_text || '—' }}</b></span>
+        <span class="stat-chip"><svg class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"><use href="#i-layers"/></svg> <b>{{ stats.series || 0 }}</b> 系列</span>
+        <span class="stat-chip"><svg class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"><use href="#i-bolt"/></svg> <b>{{ activeJobs.length }}</b> 在传</span>
+      </div>
+
+      <!-- 继续观看：按最近观看时间排序，点卡片直接从上次位置续播 -->
+      <div v-if="continueList.length" class="space-y-2">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold text-slate-300">▶ 继续观看</h2>
+          <span class="text-[10px] text-slate-500 font-mono">{{ continueList.length }} 部未看完</span>
+        </div>
+        <div class="rail-scroll flex gap-3 overflow-x-auto pb-1">
+          <button v-for="t in continueList" :key="t.code || t.id" @click="play(t)"
+            class="card-dark rounded-xl flex items-center gap-3 p-2 w-64 shrink-0 text-left poster-hover transition-all">
+            <div class="relative w-20 h-[60px] shrink-0 rounded-lg overflow-hidden bg-slate-900">
+              <img v-if="t.meta && (t.meta.cover || t.meta.cover_url)" :src="coverSrc(t.meta.cover || t.meta.cover_url)" loading="lazy" referrerpolicy="no-referrer"
+                :class="['w-full h-full object-cover', privacyCovers && 'privacy-blur']" @error="onCoverError($event)">
+              <div v-else class="w-full h-full flex items-center justify-center text-slate-600/40 font-mono text-[10px]">NO COVER</div>
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="font-mono text-[11px] font-bold text-sky-400">{{ t.code || t.id }}</div>
+              <div class="text-[11px] text-slate-300 line-clamp-2 mt-0.5 leading-snug">{{ (t.meta && t.meta.title) || t.path || '' }}</div>
+              <div class="mt-1.5 h-1 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-sky-500 rounded-full" :style="{width: Math.min(100, Number(t.watch && t.watch.pct) || 0) + '%'}"></div></div>
+              <div class="text-[10px] text-slate-500 font-mono mt-1">{{ fmtTime(t.watch && t.watch.pos) }} / {{ fmtTime(t.watch && t.watch.dur) }}</div>
+            </div>
+          </button>
         </div>
       </div>
 
@@ -140,7 +209,7 @@
       <!-- 在线搜索（javbus.master.us.kg 经 /api/find）：输入即搜，与本地过滤并存 -->
       <div v-if="findLoading || findItems.length" class="card-dark rounded-xl p-4 border border-sky-900/40">
         <div class="flex items-center gap-2 mb-3">
-          <span class="text-xs font-bold text-sky-400">🌐 在线搜索</span>
+          <span class="text-xs font-bold text-sky-400">在线搜索</span>
           <span class="text-[10px] text-slate-500 font-mono">javbus · {{ findItems.length }} 条</span>
           <span v-if="findLoading" class="text-[10px] text-slate-500 animate-pulse">搜索中…</span>
           <span v-if="findCached" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400">缓存</span>
@@ -148,7 +217,7 @@
           <span class="ml-auto text-[10px] text-slate-600">点击卡片查看详情 / 搜磁力</span>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-          <div v-for="it in findItems" :key="it.code" class="rounded-lg overflow-hidden bg-slate-900/60 border border-slate-800 hover:border-sky-700/60 transition-colors group cursor-pointer" @click="openFound(it)">
+          <div v-for="it in findItems" :key="it.code" tabindex="0" role="button" @keydown.enter.prevent="openFound(it)" @keydown.space.prevent="openFound(it)" class="rounded-lg overflow-hidden bg-slate-900/60 border border-slate-800 hover:border-sky-700/60 transition-colors group cursor-pointer" @click="openFound(it)">
             <div class="relative aspect-[3/2] overflow-hidden bg-slate-900">
               <img v-if="it.cover" :src="coverSrc(it.cover)" loading="lazy" referrerpolicy="no-referrer"
                 :class="['w-full h-full object-cover', privacyCovers && 'privacy-blur']" @error="onCoverError($event)">
@@ -167,15 +236,16 @@
 
       <div v-if="!library.length" class="text-center text-slate-500 text-xs py-16">没有匹配的作品</div>
       <template v-else>
-        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
           <article v-for="t in libView" :key="t.code || t.id" @click="openDetail(t)"
-          class="card-dark rounded-xl overflow-hidden flex flex-col poster-hover transition-all duration-300 cursor-pointer group">
-          <div class="relative aspect-[3/2] overflow-hidden bg-slate-900">
-            <img v-if="t.meta && t.meta.cover" :src="coverSrc(t.meta.cover)" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+          tabindex="0" role="button" @keydown.enter.prevent="openDetail(t)" @keydown.space.prevent="openDetail(t)"
+          class="lib-card card-dark rounded-xl overflow-hidden flex flex-col poster-hover transition-all duration-300 cursor-pointer group">
+          <div class="lib-card-cover relative aspect-[3/2] overflow-hidden bg-slate-900">
+            <img v-if="t.meta && (t.meta.cover || t.meta.cover_url)" :src="coverSrc(t.meta.cover || t.meta.cover_url)" loading="lazy" decoding="async" referrerpolicy="no-referrer"
               :class="['w-full h-full object-cover group-hover:scale-105 transition-transform duration-500', privacyCovers && 'privacy-blur']"
               @error="onCoverError($event)">
             <div v-else class="w-full h-full bg-gradient-to-br from-slate-800 to-slate-950 flex items-center justify-center text-slate-600/40 font-mono font-black text-xl">NO COVER</div>
-            <span v-if="privacyCovers && t.meta && t.meta.cover" class="privacy-tag">隐私模糊</span>
+            <span v-if="privacyCovers && t.meta && (t.meta.cover || t.meta.cover_url)" class="privacy-tag">隐私模糊</span>
             <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/20"></div>
             <div class="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40">
               <div class="w-11 h-11 rounded-full bg-sky-500/90 text-white flex items-center justify-center text-lg pl-0.5 shadow-lg shadow-sky-500/50">▶</div>
@@ -185,29 +255,27 @@
               <span v-else-if="t.watch && t.watch.pct > 0" class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-black/75 text-amber-400 border border-amber-700/60">{{ Math.round(t.watch.pct) }}%</span>
               <span v-if="t.cat === 'image'" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-900/80 text-slate-300 border border-slate-700/60">图片</span>
             </div>
-            <div class="absolute bottom-2 left-2 right-2 flex justify-between items-end gap-2">
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/70 text-slate-300 line-clamp-1">{{ (t.meta && t.meta.categories && t.meta.categories[0]) || t.kind }}</span>
+            <div class="absolute bottom-2 left-2 right-2 hidden md:flex justify-between items-end gap-2">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/70 text-slate-300 line-clamp-1">{{ joinList(t.meta && (t.meta.categories || t.meta.genres), ' / ') || t.kind }}</span>
               <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/70 text-slate-400 shrink-0">{{ t.size_text }}</span>
             </div>
           </div>
-          <div class="p-3 flex-1 flex flex-col justify-between">
+          <div class="lib-card-body p-3 flex-1 flex flex-col justify-between">
             <div>
-              <div class="font-mono text-xs font-bold text-sky-400">{{ t.code || t.id }}</div>
-              <h3 class="text-[11px] text-slate-300 mt-1 line-clamp-2 leading-relaxed">{{ (t.meta && t.meta.title) || t.path || '' }}</h3>
+              <div class="font-mono text-[13px] md:text-xs font-bold text-sky-400">{{ t.code || t.id }}</div>
+              <h3 class="text-[13px] md:text-[11px] text-slate-300 mt-1 line-clamp-3 md:line-clamp-2 leading-relaxed">{{ (t.meta && t.meta.title) || t.path || '' }}</h3>
             </div>
-            <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400 gap-2">
+            <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] md:text-[10px] text-slate-400 gap-2">
               <span class="truncate">{{ actorsOf(t) }}</span>
-              <span class="font-mono text-slate-500 shrink-0">{{ (t.meta && t.meta.date) || t.at || '' }}</span>
+              <span class="font-mono text-slate-500 shrink-0 md:hidden">{{ t.size_text }}</span>
+              <span class="font-mono text-slate-500 shrink-0 hidden md:inline">{{ (t.meta && (t.meta.date || t.meta.release_date)) || t.at || '' }}</span>
             </div>
           </div>
         </article>
         </div>
         <!-- 增量加载：滚动到底自动补一批，避免一次渲染全部卡片拖慢首页 -->
         <div v-if="libMore" ref="libSentinel" class="text-center py-5 text-xs text-slate-500">
-          <span class="inline-block animate-pulse">加载更多中…</span>
-        </div>
-        <div v-else-if="libView.length < library.length" class="text-center py-5">
-          <button @click="libLoadMore" class="px-4 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 transition-colors">加载更多（{{ library.length - libView.length }}）</button>
+          <button @click="libLoadMore" class="px-4 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 transition-colors">{{ libMoreLabel }}</button>
         </div>
       </template>
     </section>
@@ -215,10 +283,34 @@
     <!-- ── 页 2：资产清单 ───────────────────────────── -->
     <section v-if="page === 'rows'" class="space-y-5">
       <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-        <h1 class="text-lg md:text-xl font-bold text-slate-100">📋 资产清单 <span class="text-xs font-normal text-slate-500 font-mono">({{ library.length }} 条)</span></h1>
+        <h1 class="text-lg md:text-xl font-bold text-slate-100">资产清单 <span class="text-xs font-normal text-slate-500 font-mono">({{ library.length }} 条)</span></h1>
         <input v-model="q" type="text" placeholder="搜索（顶部搜索框同步）" class="sm:hidden bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2.5 py-1.5">
       </div>
-      <div class="card-dark rounded-xl overflow-hidden border border-slate-800">
+      <!-- 移动端资产列表：卡片式，避免 46rem 宽表格在手机上横向拖拽 -->
+      <div class="md:hidden space-y-2">
+        <article v-for="t in libView" :key="'mr-' + (t.code || t.id)" class="card-dark rounded-xl p-3">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded font-mono font-bold text-[11px] bg-slate-800/80 text-sky-400 border border-slate-700/60">{{ t.code || t.id }}</span>
+            <span v-if="t.watch && t.watch.done" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-950/60 text-emerald-400 border border-emerald-900/80">已看</span>
+            <span v-else-if="t.cleanup_pending && t.cleanup_pending.length" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-950/60 text-amber-400 border border-amber-900/80">待清理</span>
+            <span class="ml-auto text-[10px] font-mono text-slate-500">{{ t.size_text }}</span>
+          </div>
+          <div class="text-[13px] font-medium text-slate-200 line-clamp-2 mt-1.5 leading-snug">{{ (t.meta && t.meta.title) || '' }}</div>
+          <div class="text-[10px] font-mono text-slate-500 truncate mt-0.5">{{ t.path }}</div>
+          <div class="flex items-center justify-between gap-2 mt-2">
+            <div class="text-[11px] text-slate-500 truncate min-w-0">{{ actorsOf(t) }} · {{ t.cat === 'image' ? '图片' : '视频' }}</div>
+            <div class="flex gap-2 shrink-0">
+              <button @click="openDetail(t)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300">详情</button>
+              <button @click="play(t)" class="px-3 py-1.5 rounded-lg bg-sky-950 hover:bg-sky-900 text-[11px] text-sky-400 border border-sky-800/50">播放</button>
+            </div>
+          </div>
+        </article>
+      </div>
+      <div v-if="libMore" class="md:hidden text-center py-3">
+        <button @click="libLoadMore" class="px-4 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 transition-colors">{{ libMoreLabel }}</button>
+      </div>
+
+      <div class="hidden md:block card-dark rounded-xl overflow-hidden border border-slate-800">
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs border-collapse min-w-[46rem]">
             <thead>
@@ -262,57 +354,78 @@
           </table>
         </div>
       </div>
+      <div v-if="libMore" class="hidden md:block text-center">
+        <button @click="libLoadMore" class="px-4 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 transition-colors">{{ libMoreLabel }}</button>
+      </div>
     </section>
 
     <!-- ── 页 3：队列与订阅 ─────────────────────────── -->
     <section v-if="page === 'queue'" class="space-y-5">
-      <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
-        <div class="card-dark rounded-xl p-4">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-3">
+        <div class="card-dark rounded-xl p-3 md:p-4">
           <div class="text-[11px] text-slate-400">在传任务</div>
-          <div class="text-2xl font-bold font-mono text-emerald-400 mt-1">{{ activeJobs.length }}</div>
-          <div class="text-[10px] text-slate-500 mt-1">{{ doneJobs.length }} 已完成</div>
+          <div class="text-xl md:text-2xl font-bold font-mono text-emerald-400 mt-1">{{ activeJobs.length }}</div>
+          <div class="text-[10px] text-slate-500 mt-1">{{ (jobSummary.by_stage && jobSummary.by_stage.failed) || failedJobs.length }} 失败 · {{ (jobSummary.done != null ? jobSummary.done : doneJobs) }} 已完成</div>
         </div>
-        <div class="card-dark rounded-xl p-4">
+        <div class="card-dark rounded-xl p-3 md:p-4">
           <div class="text-[11px] text-slate-400">待办积压</div>
-          <div class="text-2xl font-bold font-mono text-amber-400 mt-1">{{ backlogCounts.pending || 0 }}</div>
+          <div class="text-xl md:text-2xl font-bold font-mono text-amber-400 mt-1">{{ backlogCounts.pending || 0 }}</div>
           <div class="text-[10px] text-slate-500 mt-1">跳过 {{ backlogCounts.skipped || 0 }} · 完成 {{ backlogCounts.done || 0 }}</div>
         </div>
-        <div class="card-dark rounded-xl p-4">
+        <div class="card-dark rounded-xl p-3 md:p-4">
           <div class="text-[11px] text-slate-400">订阅</div>
-          <div class="text-2xl font-bold font-mono text-sky-400 mt-1">{{ subs.length }}</div>
+          <div class="text-xl md:text-2xl font-bold font-mono text-sky-400 mt-1">{{ subs.length }}</div>
           <div class="text-[10px] text-slate-500 mt-1">{{ subsOn }} 已启用</div>
         </div>
-        <div class="card-dark rounded-xl p-4">
+        <div class="card-dark rounded-xl p-3 md:p-4">
           <div class="text-[11px] text-slate-400">归档占用</div>
-          <div class="text-2xl font-bold font-mono text-slate-100 mt-1">{{ stats.size_text || '—' }}</div>
+          <div class="text-xl md:text-2xl font-bold font-mono text-slate-100 mt-1">{{ stats.size_text || '—' }}</div>
           <div class="text-[10px] text-slate-500 mt-1">{{ stats.files || 0 }} 个文件</div>
         </div>
       </div>
 
-      <div class="card-dark rounded-xl p-5 border border-slate-800 space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-sm font-bold text-slate-200">在传任务</h2>
-          <form class="flex items-center gap-2" @submit.prevent="addDownload">
-            <input v-model="magnet" type="text" placeholder="磁力链接 / 直链" class="bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2.5 py-1.5 w-56 font-mono focus:outline-none focus:border-sky-500">
-            <button type="submit" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white">加入</button>
+      <div class="card-dark rounded-xl p-4 md:p-5 border border-slate-800 space-y-4">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <h2 class="text-sm font-bold text-slate-200">在传任务 <span class="text-[10px] text-slate-500 font-mono font-normal">每 3 秒刷新</span></h2>
+          <button @click="clearFinished" :disabled="jobClearing" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 border border-slate-700/60 disabled:opacity-50">{{ jobClearing ? '清理中…' : '清空已结束' }}</button>
+          <button v-if="jobs.length >= jobLimit && jobLimit < 200" @click="showMoreJobs" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 border border-slate-700/60">显示更多</button>
+          <form class="flex items-center gap-2 w-full sm:w-auto" @submit.prevent="addDownload">
+            <input v-model="magnet" type="text" placeholder="磁力链接 / 直链" class="flex-1 sm:w-56 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:border-sky-500">
+            <button type="submit" :disabled="downloadBusy" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white disabled:opacity-50 disabled:cursor-not-allowed">{{ downloadBusy ? '加入中…' : '加入' }}</button>
           </form>
         </div>
-        <div v-if="!activeJobs.length" class="text-xs text-slate-500 py-6 text-center">当前没有在传任务</div>
-        <div v-else class="space-y-3">
+        <div v-if="!activeJobs.length && !failedJobs.length" class="text-xs text-slate-500 py-6 text-center">当前没有在传任务</div>
+        <div v-else-if="activeJobs.length" class="space-y-3">
           <div v-for="j in activeJobs" :key="j.id" class="p-3.5 rounded-lg bg-slate-900/60 border border-slate-800 space-y-2">
             <div class="flex items-center justify-between text-xs gap-3">
               <span class="font-mono font-bold text-sky-400 truncate">{{ j.code || j.name || j.id }}</span>
-              <span class="font-mono text-slate-400 shrink-0">{{ j.speed || 0 }} B/s · {{ j.percent || 0 }}%</span>
+              <span class="font-mono text-slate-300 shrink-0">{{ Math.min(100, Number(j.percent) || 0) }}%</span>
             </div>
             <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
               <div class="bg-sky-500 h-full rounded-full transition-all" :style="{ width: Math.min(100, Number(j.percent) || 0) + '%' }"></div>
             </div>
-            <div class="flex justify-between items-center text-[10px] text-slate-500 font-mono gap-3">
-              <span class="truncate">{{ j.stage || '' }} {{ j.folder || '' }}</span>
-              <span class="shrink-0">{{ j.downloaded || 0 }} / {{ j.total || 0 }}</span>
+            <div class="flex justify-between items-center text-[10px] text-slate-500 font-mono gap-3 flex-wrap">
+              <span class="truncate">{{ jobStageLabel(j.stage) }} {{ j.folder || '' }}</span>
+              <span class="shrink-0">{{ fmtSpeed(j.speed) }}<template v-if="jobEta(j)"> · 剩余 {{ jobEta(j) }}</template></span>
             </div>
-            <div class="flex justify-end">
+            <div class="flex justify-between items-center text-[10px] text-slate-500 font-mono gap-3">
+              <span>{{ fmtBytes(j.downloaded) }} / {{ fmtBytes(j.total) }}</span>
               <button @click="stopJob(j)" class="px-2 py-1 rounded bg-rose-950 hover:bg-rose-900 text-rose-300 border border-rose-900/60 text-[10px]">停止</button>
+            </div>
+          </div>
+        </div>
+        <!-- 失败任务：错误转成可执行提示，一键重试或去设置 -->
+        <div v-if="failedJobs.length" class="space-y-2 pt-1">
+          <h3 class="text-xs font-bold text-rose-300">失败任务 <span class="font-mono font-normal">({{ failedJobs.length }})</span></h3>
+          <div v-for="j in failedJobs" :key="'f' + j.id" class="p-3 rounded-lg bg-rose-950/20 border border-rose-900/40 space-y-2">
+            <div class="flex items-center justify-between gap-3">
+              <span class="font-mono text-xs font-bold text-rose-300 truncate">{{ j.code || j.name || j.id }}</span>
+              <span class="text-[10px] font-mono text-rose-400 shrink-0">失败</span>
+            </div>
+            <div class="text-[11px] text-rose-200/80 leading-snug">{{ jobErrorSummary(j) }}</div>
+            <div class="flex justify-end gap-2">
+              <button v-if="j.source && !String(j.source).startsWith('faststart:')" @click="retryJob(j)" class="px-2.5 py-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-900/60 text-[10px] hover:bg-emerald-900">重试</button>
+              <button @click="goSettings" class="px-2.5 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px] hover:bg-slate-700">去设置</button>
             </div>
           </div>
         </div>
@@ -321,7 +434,7 @@
       <!-- 待办积压中心：分组查看 + 重试/忽略（旧版待办中心的移植） -->
       <div class="card-dark rounded-xl p-5 border border-slate-800 space-y-3">
         <div class="flex items-center gap-2 flex-wrap">
-          <h2 class="text-sm font-bold text-slate-200">⏳ 待办积压</h2>
+          <h2 class="text-sm font-bold text-slate-200">待办积压</h2>
           <button v-for="g in backlogGroupList" :key="g.k" @click="backlogGroup = g.k"
             :class="['px-2 py-1 rounded-full text-[10px] font-mono border transition-colors',
               backlogGroup === g.k ? 'bg-sky-950/70 text-sky-300 border-sky-800' : 'bg-slate-900 text-slate-500 border-slate-800 hover:text-slate-300']">
@@ -354,7 +467,7 @@
             <!-- 手动选源面板：搜索候选，用户自己挑一条入队 -->
             <div v-if="backlogPick.key === (b.sub + ':' + b.code)" class="mt-2 rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 space-y-2">
               <div class="flex items-center gap-2 text-[10px] text-slate-400">
-                <span class="font-mono text-sky-400">🧲 {{ b.code }}</span>
+                <span class="font-mono text-sky-400">{{ b.code }}</span>
                 <span v-if="backlogPick.busy" class="animate-pulse">搜索中…</span>
                 <span v-else-if="backlogPick.err" class="text-rose-400">{{ backlogPick.err }}</span>
                 <span v-else>候选 {{ backlogPick.items.length }} 条</span>
@@ -366,7 +479,7 @@
                     <div class="text-slate-300 line-clamp-1">{{ mg.title || mg.magnet.slice(0, 70) }}</div>
                     <div class="text-[10px] text-slate-500 font-mono flex items-center gap-2 flex-wrap">
                       <span>{{ mg.size_text || (mg.size_bytes ? fmtBytes(mg.size_bytes) : '未知体积') }}</span>
-                      <span v-if="mg.seeders != null">⬆ {{ mg.seeders }}</span>
+                      <span v-if="mg.seeders != null">↑ {{ mg.seeders }}</span>
                       <span v-if="mg.has_subtitle" class="text-emerald-400">字幕</span>
                       <span v-if="mg.is_hd" class="text-sky-400">HD</span>
                       <span class="text-slate-600">{{ mg.source }}</span>
@@ -394,11 +507,11 @@
         </div>
         <div v-if="!subs.length" class="text-xs text-slate-500 py-4 text-center">没有订阅，点右上角「新增订阅」开始</div>
         <div v-else class="divide-y divide-slate-800/60">
-          <div v-for="s in subs" :key="s.id || s.key" class="py-2.5 flex items-center gap-3 text-xs flex-wrap">
+          <div v-for="s in subs" :key="s.key || s.id" class="py-2.5 flex items-center gap-3 text-xs flex-wrap">
             <span class="font-mono font-bold text-sky-400 w-24">{{ s.name || s.id }}</span>
             <span class="text-slate-400">{{ s.kind === 'series' ? '系列' : (s.kind === 'actor' ? '演员' : '来源') }}</span>
             <span class="font-mono text-slate-500">每轮 ≤{{ s.max_per_run }}</span>
-            <span class="font-mono text-slate-500">≤{{ s.max_size_gb }}GB</span>
+            <span class="font-mono text-slate-500">{{ Number(s.max_size_gb) > 0 ? "≤" + s.max_size_gb + "GB" : "不限体积" }}</span>
             <span class="text-slate-500 truncate flex-1 min-w-[8rem]">{{ s.last_result || '—' }}</span>
             <button @click="toggleSub(s)" :class="['px-2 py-1 rounded text-[10px] border', s.enabled ? 'bg-emerald-950/60 text-emerald-400 border-emerald-900/60' : 'bg-slate-800 text-slate-400 border-slate-700/60']">{{ s.enabled ? '已启用' : '已停用' }}</button>
             <button @click="runSub(s)" class="px-2 py-1 rounded bg-sky-950 text-sky-400 border border-sky-800/50 text-[10px]">立即跑</button>
@@ -413,12 +526,12 @@
     <section v-if="page === 'settings'" class="space-y-5">
       <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
         <div>
-          <h1 class="text-lg md:text-xl font-bold text-slate-100">⚙️ 系统设置</h1>
+          <h1 class="text-lg md:text-xl font-bold text-slate-100">系统设置</h1>
           <p class="text-[11px] text-slate-400 mt-1">改完点保存，热更新立即生效</p>
         </div>
         <div class="flex items-center gap-2">
           <span v-if="saveMsg" class="text-[11px] font-mono" :class="saveOk ? 'text-emerald-400' : 'text-rose-400'">{{ saveMsg }}</span>
-          <button @click="saveSettings" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white">保存修改</button>
+          <button @click="saveSettings" :disabled="settingsSaving" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white disabled:opacity-50 disabled:cursor-not-allowed">保存修改</button>
         </div>
       </div>
 
@@ -426,45 +539,48 @@
         <div v-for="(items, group) in settingsGroups" :key="group" class="card-dark rounded-xl p-4 border border-slate-800 space-y-3">
           <h2 class="text-xs font-bold text-slate-300 border-b border-slate-800 pb-2">{{ group }}</h2>
           <!-- 关键参数：首屏直接可改 -->
-          <div v-for="row in tierRows(items, 'key')" :key="row.key" class="flex items-center gap-3">
-            <label class="flex-1 text-[11px] text-slate-400 leading-tight">
+          <div v-for="row in gKeyRows(group)" :key="row.key" class="flex items-center gap-3">
+            <label :for="'set-' + row.key" class="flex-1 min-w-0 text-[11px] text-slate-400 leading-tight">
               {{ row.it.label || row.key }}
-              <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
+              <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span><span v-if="row.it.note" class="block text-[9px] text-slate-500 leading-snug mt-0.5">{{ String(row.it.note).replace(/\*\*/g, "") }}</span>
             </label>
-            <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
-            <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
-              class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
-            <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+            <input v-if="row.it.type === 'bool'" :id="'set-' + row.key" type="checkbox" v-model="draft[row.key]" class="w-5 h-5 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+            <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" :id="'set-' + row.key" type="number" :step="row.it.type === 'int' ? '1' : 'any'" :min="row.it.type === 'int' ? '0' : undefined" v-model.number="draft[row.key]"
+              class="w-20 sm:w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+            <select v-else-if="row.it.choices && row.it.choices.length" :id="'set-' + row.key" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><option v-for="c in row.it.choices" :key="c" :value="c">{{ c }}</option></select>
+                <template v-else-if="row.it.secret"><input :id="'set-' + row.key" :type="secretShown[row.key] ? 'text' : 'password'" v-model="draft[row.key]" placeholder="已配置则留空不改" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><span class="text-[9px] ml-1" :class="row.it.configured ? 'text-emerald-500' : 'text-slate-600'">{{ row.it.configured ? '已配置' : '未配置' }}</span></template><input v-else :id="'set-' + row.key" type="text" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
           </div>
           <!-- 高级参数：折叠 -->
-          <details v-if="tierRows(items, 'advanced').length" class="border-t border-slate-800/70 pt-2">
-            <summary class="cursor-pointer select-none text-[11px] text-slate-400 py-0.5">更多设置（{{ tierRows(items, 'advanced').length }} 项）</summary>
+          <details v-if="gAdvRows(group).length" class="border-t border-slate-800/70 pt-2">
+            <summary class="cursor-pointer select-none text-[11px] text-slate-400 py-0.5">更多设置（{{ gAdvRows(group).length }} 项）</summary>
             <div class="space-y-3 mt-2">
-              <div v-for="row in tierRows(items, 'advanced')" :key="row.key" class="flex items-center gap-3">
-                <label class="flex-1 text-[11px] text-slate-400 leading-tight">
+              <div v-for="row in gAdvRows(group)" :key="row.key" class="flex items-center gap-3">
+                <label :for="'set-' + row.key" class="flex-1 min-w-0 text-[11px] text-slate-400 leading-tight">
                   {{ row.it.label || row.key }}
-                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
+                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span><span v-if="row.it.note" class="block text-[9px] text-slate-500 leading-snug mt-0.5">{{ String(row.it.note).replace(/\*\*/g, "") }}</span>
                 </label>
-                <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
-                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
-                  class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
-                <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <input v-if="row.it.type === 'bool'" :id="'set-' + row.key" type="checkbox" v-model="draft[row.key]" class="w-5 h-5 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" :id="'set-' + row.key" type="number" :step="row.it.type === 'int' ? '1' : 'any'" :min="row.it.type === 'int' ? '0' : undefined" v-model.number="draft[row.key]"
+                  class="w-20 sm:w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <select v-else-if="row.it.choices && row.it.choices.length" :id="'set-' + row.key" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><option v-for="c in row.it.choices" :key="c" :value="c">{{ c }}</option></select>
+                <template v-else-if="row.it.secret"><input :id="'set-' + row.key" :type="secretShown[row.key] ? 'text' : 'password'" v-model="draft[row.key]" placeholder="已配置则留空不改" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><span class="text-[9px] ml-1" :class="row.it.configured ? 'text-emerald-500' : 'text-slate-600'">{{ row.it.configured ? '已配置' : '未配置' }}</span></template><input v-else :id="'set-' + row.key" type="text" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
               </div>
             </div>
           </details>
           <!-- 系统参数：默认折叠，一般不用改 -->
-          <details v-if="tierRows(items, 'auto').length" class="border-t border-slate-800/70 pt-2">
-            <summary class="cursor-pointer select-none text-[11px] text-slate-500 py-0.5">系统参数（一般不用改，{{ tierRows(items, 'auto').length }} 项）</summary>
+          <details v-if="gAutoRows(group).length" class="border-t border-slate-800/70 pt-2">
+            <summary class="cursor-pointer select-none text-[11px] text-slate-500 py-0.5">系统参数（一般不用改，{{ gAutoRows(group).length }} 项）</summary>
             <div class="space-y-3 mt-2">
-              <div v-for="row in tierRows(items, 'auto')" :key="row.key" class="flex items-center gap-3">
-                <label class="flex-1 text-[11px] text-slate-400 leading-tight">
+              <div v-for="row in gAutoRows(group)" :key="row.key" class="flex items-center gap-3">
+                <label :for="'set-' + row.key" class="flex-1 min-w-0 text-[11px] text-slate-400 leading-tight">
                   {{ row.it.label || row.key }}
-                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span>
+                  <span class="block text-[9px] text-slate-600 font-mono">{{ row.key }} · 来源 {{ row.it.source }}</span><span v-if="row.it.note" class="block text-[9px] text-slate-500 leading-snug mt-0.5">{{ String(row.it.note).replace(/\*\*/g, "") }}</span>
                 </label>
-                <input v-if="row.it.type === 'bool'" type="checkbox" v-model="draft[row.key]" class="w-4 h-4 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
-                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" type="number" step="any" v-model.number="draft[row.key]"
-                  class="w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
-                <input v-else type="text" v-model="draft[row.key]" class="w-40 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <input v-if="row.it.type === 'bool'" :id="'set-' + row.key" type="checkbox" v-model="draft[row.key]" class="w-5 h-5 rounded bg-slate-900 border-slate-800 text-sky-500 focus:ring-sky-500">
+                <input v-else-if="row.it.type === 'int' || row.it.type === 'float'" :id="'set-' + row.key" type="number" :step="row.it.type === 'int' ? '1' : 'any'" :min="row.it.type === 'int' ? '0' : undefined" v-model.number="draft[row.key]"
+                  class="w-20 sm:w-28 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
+                <select v-else-if="row.it.choices && row.it.choices.length" :id="'set-' + row.key" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><option v-for="c in row.it.choices" :key="c" :value="c">{{ c }}</option></select>
+                <template v-else-if="row.it.secret"><input :id="'set-' + row.key" :type="secretShown[row.key] ? 'text' : 'password'" v-model="draft[row.key]" placeholder="已配置则留空不改" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500"><span class="text-[9px] ml-1" :class="row.it.configured ? 'text-emerald-500' : 'text-slate-600'">{{ row.it.configured ? '已配置' : '未配置' }}</span></template><input v-else :id="'set-' + row.key" type="text" v-model="draft[row.key]" class="w-28 sm:w-40 min-w-0 bg-slate-900 border border-slate-800 text-xs text-slate-200 rounded px-2 py-1 font-mono focus:outline-none focus:border-sky-500">
               </div>
             </div>
           </details>
@@ -482,8 +598,28 @@
     </section>
   </main>
 
+  <!-- ── 移动端设置页吸底保存条：滚到哪都能保存 ──────── -->
+  <div v-if="page === 'settings' && settingsDirty" class="md:hidden fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] inset-x-0 z-40 px-4">
+    <button @click="saveSettings" :disabled="settingsSaving"
+      class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white shadow-lg shadow-emerald-950/50 disabled:opacity-50 disabled:cursor-not-allowed">
+      {{ settingsSaving ? '保存中…' : '保存修改' }}
+    </button>
+  </div>
+
+  <!-- ── 移动端底部 Tab（桌面端由顶栏导航承担）────────── -->
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-50 bg-[#0b0f19]/95 border-t border-white/10 backdrop-blur-xl safe-bottom" aria-label="主导航">
+    <div class="grid grid-cols-4">
+      <button v-for="p in pages" :key="'tab-' + p.id" @click="go(p.id)"
+        :class="['bottom-tab flex flex-col items-center justify-center gap-0.5 pt-1.5 pb-1 text-[10px] font-medium', page === p.id ? 'bottom-tab-active' : 'text-slate-500']"
+        :aria-current="page === p.id ? 'page' : undefined">
+        <span class="tab-ico w-8 h-7 rounded-lg border border-transparent flex items-center justify-center"><svg class="w-[18px] h-[18px]" aria-hidden="true"><use :href="'#' + p.icon"/></svg></span>
+        <span>{{ p.short || p.name }}</span>
+      </button>
+    </div>
+  </nav>
+
   <!-- ── 详情弹层 ─────────────────────────────────────── -->
-  <div v-if="detail" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" @click.self="detail = null">
+  <div v-if="detail" role="dialog" aria-modal="true" aria-label="作品详情" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" @click.self="detail = null">
     <div class="card-dark max-w-3xl w-full rounded-2xl overflow-hidden border border-slate-700 shadow-2xl max-h-[90vh] flex flex-col">
       <div class="p-5 space-y-4 overflow-y-auto">
         <div class="flex justify-between items-start gap-4">
@@ -492,23 +628,35 @@
             <h2 class="text-base font-bold text-slate-100 mt-2">{{ (detail.meta && detail.meta.title) || '' }}</h2>
             <div class="text-[11px] text-slate-500 font-mono mt-1 truncate">{{ detail.path }}</div>
           </div>
-          <button @click="detail = null" class="text-slate-400 hover:text-white text-lg shrink-0">✕</button>
+          <button @click="detail = null" aria-label="关闭详情" class="text-slate-400 hover:text-white text-lg shrink-0">✕</button>
+        </div>
+
+        <!-- 主操作前置：进入详情第一屏就能播放/看图片，不用滚到底部 -->
+        <div class="flex gap-2">
+          <button v-if="detail.cat !== 'image' && !detail._online" @click="play(detail)"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-bold text-white shadow-lg shadow-sky-600/30">
+            ▶ {{ detail.watch && detail.watch.pct ? '继续播放 · ' + Math.round(detail.watch.pct) + '%' : '立即播放' }}
+          </button>
+          <button v-else @click="openGallery(detail)"
+            class="flex-1 py-2.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-sm font-bold text-white shadow-lg shadow-fuchsia-600/30">
+            查看图片（{{ (detail.files || []).length }} 张）
+          </button>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-4">
           <div>
-            <img v-if="detail.meta && detail.meta.cover" :src="coverSrc(detail.meta.cover)" referrerpolicy="no-referrer"
-              class="w-full rounded-lg border border-slate-800 object-cover" style="aspect-ratio:3/2" @error="onCoverError($event)">
+            <img v-if="detail.meta && (detail.meta.cover || detail.meta.cover_url)" :src="coverSrc(detail.meta.cover || detail.meta.cover_url)" referrerpolicy="no-referrer"
+              :class="['w-full rounded-lg border border-slate-800 object-cover', privacyCovers && 'privacy-blur']" style="aspect-ratio:3/2" @error="onCoverError($event)">
             <div v-else class="w-full rounded-lg bg-slate-900 text-slate-600 font-mono text-xs flex items-center justify-center" style="aspect-ratio:3/2">NO COVER</div>
           </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-300 font-mono">
             <div><span class="text-slate-500">主演:</span> {{ actorsOf(detail) || '—' }}</div>
-            <div><span class="text-slate-500">日期:</span> {{ (detail.meta && detail.meta.date) || '—' }}</div>
-            <div><span class="text-slate-500">时长:</span> {{ (detail.meta && detail.meta.duration) || '—' }}</div>
+            <div><span class="text-slate-500">日期:</span> {{ (detail.meta && (detail.meta.date || detail.meta.release_date)) || '—' }}</div>
+            <div><span class="text-slate-500">时长:</span> {{ (detail.meta && (detail.meta.duration || detail.meta.runtime)) || '—' }}</div>
             <div><span class="text-slate-500">体积:</span> {{ detail.size_text }}</div>
-            <div><span class="text-slate-500">片商:</span> {{ (detail.meta && detail.meta.publisher) || '—' }}</div>
+            <div><span class="text-slate-500">片商:</span> {{ (detail.meta && (detail.meta.maker || detail.meta.publisher)) || '—' }}</div>
             <div><span class="text-slate-500">系列:</span> {{ (detail.meta && detail.meta.series) || detail.series || '—' }}</div>
-            <div class="col-span-2"><span class="text-slate-500">分类:</span> {{ ((detail.meta && detail.meta.categories) || []).join(' / ') || '—' }}</div>
+            <div class="col-span-2"><span class="text-slate-500">分类:</span> {{ joinList(detail.meta && (detail.meta.categories || detail.meta.genres), ' / ') || '—' }}</div>
             <div class="col-span-2"><span class="text-slate-500">文件:</span> {{ (detail.files || []).join(', ') || '—' }}</div>
             <div v-if="detail.watch && detail.watch.pct" class="col-span-2"><span class="text-slate-500">观看进度:</span> {{ Math.round(detail.watch.pct) }}%</div>
           </div>
@@ -516,9 +664,9 @@
 
         <!-- 剩余图片：previews 图墙 + 打开大图（旧版 thumbWall 的移植） -->
         <div v-if="previewsOf(detail).length" class="px-5 space-y-2">
-          <div class="text-xs text-slate-500 font-mono">🖼 预览图 × {{ previewsOf(detail).length }}</div>
+          <div class="text-xs text-slate-500 font-mono">预览图 × {{ previewsOf(detail).length }}</div>
           <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
-            <div v-for="(p, i) in previewsOf(detail)" :key="i" class="relative aspect-video rounded-lg overflow-hidden bg-slate-900 cursor-zoom-in group" @click="openLightbox(previewsOf(detail), i)">
+            <div v-for="(p, i) in previewsOf(detail)" :key="i" role="button" tabindex="0" aria-label="查看第 {{(i+1)}} 张预览图" class="relative aspect-video rounded-lg overflow-hidden bg-slate-900 cursor-zoom-in group" @click="openLightbox(previewsOf(detail), i)" @keydown.enter.prevent="openLightbox(previewsOf(detail), i)" @keydown.space.prevent="openLightbox(previewsOf(detail), i)">
               <img :src="coverSrc(p)" loading="lazy" referrerpolicy="no-referrer"
                 :class="['w-full h-full object-cover group-hover:scale-105 transition-transform duration-300', privacyCovers && 'privacy-blur']" @error="onCoverError($event)">
               <span v-if="privacyCovers" class="privacy-tag">隐私模糊</span>
@@ -528,14 +676,14 @@
 
         <!-- 图片包画廊入口（cat === image 不进播放器，走逐文件直链画廊） -->
         <div v-if="detail.cat === 'image' && (detail.files || []).length" class="px-5">
-          <button @click="openGallery(detail)" class="w-full py-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-900/50 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-900/60">🖼 打开图片画廊（{{ detail.files.length }} 张）</button>
+          <button @click="openGallery(detail)" class="w-full py-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-900/50 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-900/60 inline-flex items-center justify-center gap-1.5"><svg class="w-4 h-4" aria-hidden="true"><use href="#i-layers"/></svg>打开图片画廊（{{ detail.files.length }} 张）</button>
         </div>
 
         <!-- 磁力搜索区：番号 → /api/magnets，选中可预览 / 入队 -->
         <div class="px-5 space-y-2">
           <button @click="searchMagnets(detail)" :disabled="magnetBusy"
             class="w-full py-2.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 hover:bg-slate-700 disabled:opacity-50">
-            🧲 {{ magnetItems.length ? '刷新磁力结果' : '搜磁力（javbus / sukebei / bt4g）' }}
+            {{ magnetItems.length ? '刷新磁力结果' : '搜磁力（javbus / sukebei / bt4g）' }}
           </button>
           <div v-if="magnetItems.length" class="rounded-lg border border-slate-800 divide-y divide-slate-800/60 max-h-72 overflow-y-auto">
             <div v-for="(mg, i) in magnetItems" :key="i" class="p-2.5 flex items-start gap-3 text-xs">
@@ -543,11 +691,11 @@
                 <div class="text-slate-300 line-clamp-1">{{ mg.title }}</div>
                 <div class="text-[10px] text-slate-500 font-mono flex items-center gap-2 flex-wrap">
                   <span>{{ mg.size_text || '未知体积' }}</span>
-                  <span v-if="mg.seeders != null">⬆ {{ mg.seeders }}</span>
+                  <span v-if="mg.seeders != null">↑ {{ mg.seeders }}</span>
                   <span v-if="mg.has_subtitle" class="text-emerald-400">字幕</span>
                   <span v-if="mg.is_hd" class="text-sky-400">HD</span>
                   <span class="text-slate-600">{{ mg.source }}</span>
-                  <span v-if="mg.added" class="text-emerald-400">已添加</span>
+                  <span v-if="mg.added || mg.added_exact" class="text-emerald-400">已添加</span><span v-else-if="mg.added_code" class="text-amber-400">同番号已下过</span>
                 </div>
                 <div v-if="mg.preview" class="pt-1">
                   <div class="text-[10px] text-slate-400 font-mono">whatslink: {{ mg.preview.info.name }} · {{ fmtBytes(mg.preview.info.size) }}</div>
@@ -559,38 +707,36 @@
               </div>
               <div class="flex flex-col gap-1.5 shrink-0">
                 <button @click="previewMagnet(mg)" :disabled="mg._peek" class="px-2 py-1 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px] hover:bg-slate-700 disabled:opacity-50">{{ mg.preview ? '重试预览' : '预览' }}</button>
-                <button @click="addMagnet(mg.magnet)" class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-800/60 text-[10px] hover:bg-sky-900">加入队列</button>
+                <button @click="addMagnet(mg.magnet)" :disabled="magnetBusyAdd" class="px-2 py-1 rounded bg-sky-950 text-sky-300 border border-sky-800/60 text-[10px] hover:bg-sky-900 disabled:opacity-50">加入队列</button>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-2 pt-1 border-t border-slate-800">
+        <div v-if="!detail._online" class="flex flex-wrap justify-end gap-2 pt-1 border-t border-slate-800">
           <button @click="toggleFav(detail)" class="px-3 py-2 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700">{{ detail.watch && detail.watch.fav ? '★ 取消收藏' : '☆ 收藏' }}</button>
           <button @click="toggleDone(detail)" class="px-3 py-2 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700">{{ detail.watch && detail.watch.done ? '标为未看' : '标为已看' }}</button>
           <button @click="rename(detail)" class="px-3 py-2 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700">重命名</button>
           <button @click="remove(detail)" class="px-3 py-2 rounded-lg bg-rose-950 text-xs text-rose-300 hover:bg-rose-900 border border-rose-900/60">删除</button>
-          <button v-if="detail.cat !== 'image'" @click="play(detail)" class="px-4 py-2 rounded-lg bg-sky-600 text-xs font-bold text-white hover:bg-sky-500 shadow-lg shadow-sky-600/30">立即串流播放</button>
-          <button v-else @click="openGallery(detail)" class="px-4 py-2 rounded-lg bg-fuchsia-600 text-xs font-bold text-white hover:bg-fuchsia-500 shadow-lg shadow-fuchsia-600/30">查看图片</button>
         </div>
       </div>
     </div>
 
     <!-- 详情内大图 lightbox -->
-    <div v-if="lightbox.show" class="fixed inset-0 z-[70] bg-black/95 flex items-center justify-center" @click.self="lightbox.show = false">
-      <button @click="lightbox.show = false" class="absolute top-4 right-5 text-slate-400 hover:text-white text-2xl">✕</button>
+    <div v-if="lightbox.show" role="dialog" aria-modal="true" aria-label="图片预览" class="fixed inset-0 z-[70] bg-black/95 flex items-center justify-center" @click.self="lightbox.show = false">
+      <button @click="lightbox.show = false" aria-label="关闭预览" class="absolute top-4 right-5 text-slate-400 hover:text-white text-2xl">✕</button>
       <button v-if="lightbox.list.length > 1" @click="lightboxStep(-1)" class="absolute left-3 text-3xl text-slate-500 hover:text-white px-3">‹</button>
-      <img :src="lightboxUrl(lightbox.list[lightbox.i])" class="max-h-[88vh] max-w-[92vw] object-contain">
+      <img :src="lightboxUrl(lightbox.list[lightbox.i])" alt="预览图" @error="onCoverError($event)" :class="['max-h-[88vh] max-w-[92vw] object-contain', privacyCovers && 'privacy-blur']">
       <button v-if="lightbox.list.length > 1" @click="lightboxStep(1)" class="absolute right-3 text-3xl text-slate-500 hover:text-white px-3">›</button>
       <div class="absolute bottom-4 left-1/2 -translate-x-1/2 text-xs text-slate-500 font-mono">{{ lightbox.i + 1 }} / {{ lightbox.list.length }}</div>
     </div>
   </div>
 
   <!-- ── 订阅表单弹层（新增 / 编辑） ──────────────────── -->
-  <div v-if="subForm" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" @click.self="subForm = null">
+  <div v-if="subForm" role="dialog" aria-modal="true" aria-label="订阅设置" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" @click.self="subForm = null">
     <div class="w-full max-w-lg card-dark rounded-xl border border-slate-800 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-100">{{ subForm.id ? '✏️ 编辑订阅' : '➕ 新增订阅' }}</h3>
+        <h3 class="text-sm font-bold text-slate-100">{{ subForm.id ? '编辑订阅' : '新增订阅' }}</h3>
         <button @click="subForm = null" class="text-slate-400 hover:text-white">✕</button>
       </div>
       <div class="space-y-3">
@@ -659,7 +805,7 @@
   </div>
 
   <!-- ── 播放器 ───────────────────────────────────────── -->
-  <div v-if="player" class="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xl flex flex-col md:flex-row">
+  <div v-if="player" role="dialog" aria-modal="true" aria-label="视频播放器" class="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xl flex flex-col md:flex-row">
     <!-- 画面区 -->
     <div class="flex-1 flex flex-col min-w-0 min-h-0 relative">
       <!-- 顶栏：渐隐蒙版，不挡画面 -->
@@ -673,10 +819,10 @@
             <div class="text-xs md:text-sm text-slate-300 truncate mt-1 max-w-[62vw] md:max-w-[42vw]">{{ player.title }}</div>
           </div>
           <div class="pointer-events-auto flex items-center gap-2 shrink-0">
-            <div v-if="player.medias.length > 1" class="hidden sm:flex items-center gap-0.5 p-0.5 rounded-lg bg-black/40 border border-white/10 backdrop-blur">
-              <button v-for="(m, i) in player.medias" :key="i" @click="switchMedia(m)"
+            <div v-if="player.medias.length > 1" class="flex items-center gap-0.5 p-0.5 rounded-lg bg-black/40 border border-white/10 backdrop-blur max-w-[55vw] overflow-x-auto">
+              <button v-for="(m, i) in player.medias" :key="i" @click="switchMedia(m, i)"
                 class="px-2 py-1 rounded-md text-[10px] font-mono transition-colors"
-                :class="player.src === m.url ? 'bg-sky-500 text-slate-900 font-bold' : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'">{{ m.name || ('画质 ' + (i + 1)) }}</button>
+                :class="player.mediaIdx === i ? 'bg-sky-500 text-slate-900 font-bold' : 'text-slate-400 hover:text-slate-100 hover:bg-white/10'">{{ m.name || ('画质 ' + (i + 1)) }}</button>
             </div>
             <button @click="closePlayer" title="关闭 (Esc)"
               class="w-8 h-8 rounded-lg bg-black/40 border border-white/10 text-slate-300 hover:bg-white/10 hover:text-white text-sm leading-none">✕</button>
@@ -688,10 +834,11 @@
       <div class="flex-1 min-h-0 flex items-center justify-center p-2 md:p-6 pt-16 md:pt-14" @click.self="closePlayer">
         <div class="relative w-full h-full flex items-center justify-center">
           <video ref="video" class="max-w-full max-h-full rounded-xl bg-black object-contain shadow-2xl shadow-black/60 ring-1 ring-white/10"
-            :src="player.src" :poster="player.cover"
+            :src="player.src" :poster="privacyCovers ? '' : player.cover"
             controls autoplay playsinline preload="metadata"
             @timeupdate="onTime" @loadedmetadata="onMeta" @waiting="player.loading = true"
             @canplay="player.loading = false" @playing="player.loading = false"
+            @pause="saveProgress" @seeked="saveProgress"
             @ended="onEnded" @dblclick="toggleFullscreen"></video>
           <div v-if="player.loading" class="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div class="w-9 h-9 rounded-full border-2 border-white/15 border-t-sky-400 animate-spin"></div>
@@ -718,18 +865,18 @@
     </div>
 
     <!-- 侧栏：影片信息 -->
-    <aside class="hidden md:flex w-72 shrink-0 flex-col border-l border-white/10 bg-black/40 overflow-y-auto">
+    <aside class="flex w-full md:w-72 shrink-0 flex-col border-t md:border-t-0 md:border-l border-white/10 bg-black/40 overflow-y-auto max-h-[40vh] md:max-h-none">
       <div class="p-4">
-        <img v-if="player.cover" :src="player.cover" class="w-full rounded-lg ring-1 ring-white/10" :alt="player.code">
+        <img v-if="player.cover" :src="player.cover" :class="['w-full rounded-lg ring-1 ring-white/10', privacyCovers && 'privacy-blur']" :alt="player.code">
         <div class="mt-4 space-y-2.5 text-[11px]">
           <div class="font-mono text-sm font-bold text-sky-400">{{ player.code }}</div>
           <div class="text-slate-300 leading-relaxed">{{ player.title }}</div>
           <dl class="pt-3 mt-3 border-t border-white/10 space-y-2">
-            <div v-if="player.meta && player.meta.duration" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">时长</dt><dd class="text-slate-300">{{ player.meta.duration }}</dd></div>
-            <div v-if="player.meta && player.meta.date" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">日期</dt><dd class="text-slate-300">{{ player.meta.date }}</dd></div>
+            <div v-if="player.meta && (player.meta.duration || player.meta.runtime)" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">时长</dt><dd class="text-slate-300">{{ player.meta.duration || player.meta.runtime }}</dd></div>
+            <div v-if="player.meta && (player.meta.date || player.meta.release_date)" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">日期</dt><dd class="text-slate-300">{{ player.meta.date || player.meta.release_date }}</dd></div>
             <div v-if="player.meta && player.meta.maker" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">片商</dt><dd class="text-slate-300">{{ player.meta.maker }}</dd></div>
             <div v-if="player.series" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">系列</dt><dd class="text-slate-300">{{ player.series }}</dd></div>
-            <div v-if="player.meta && player.meta.actors && player.meta.actors.length" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">主演</dt><dd class="text-slate-300">{{ (player.meta.actors || []).join('、') }}</dd></div>
+            <div v-if="player.meta && player.meta.actors && player.meta.actors.length" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">主演</dt><dd class="text-slate-300">{{ joinList(player.meta && player.meta.actors, '、') }}</dd></div>
             <div v-if="player.files && player.files.length" class="flex gap-2"><dt class="text-slate-500 w-12 shrink-0">文件</dt><dd class="text-slate-300 font-mono break-all">{{ (player.files || []).join(', ') }}</dd></div>
           </dl>
         </div>
@@ -741,7 +888,7 @@
   </div>
 
   <!-- ── 图片画廊弹层（图片包专属，逐文件取直链，不走视频取流） ── -->
-  <div v-if="gallery.open" class="fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
+  <div v-if="gallery.open" role="dialog" aria-modal="true" aria-label="图片画廊" class="fixed inset-0 z-[60] bg-black/90 backdrop-blur-xl flex flex-col">
     <div class="flex items-center gap-3 px-5 py-3 border-b border-white/10 shrink-0">
       <span class="font-mono font-bold text-sky-400 text-sm">{{ gallery.code }}</span>
       <span class="text-xs text-slate-400">图片包 · {{ gallery.files.length }} 张</span>
@@ -752,7 +899,7 @@
       <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
         <div v-for="(g, i) in gallery.items" :key="i" class="relative aspect-[3/2] rounded-lg overflow-hidden bg-slate-900 cursor-zoom-in group" @click="g.src && openShotUrl(g.src)">
           <img v-if="g.src" :src="g.src" loading="lazy" referrerpolicy="no-referrer"
-            class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+            :class="['w-full h-full object-cover group-hover:scale-105 transition-transform duration-300', privacyCovers && 'privacy-blur']">
           <div v-else class="w-full h-full flex items-center justify-center">
             <span v-if="!g.err" class="text-[10px] text-slate-500 animate-pulse font-mono">取直链…</span>
             <span v-else class="text-[10px] text-rose-400 font-mono">失败 <button class="underline" @click.stop="galleryResolve(g, i)">重试</button></span>
@@ -764,14 +911,14 @@
   </div>
 
   <!-- ── 手机全屏搜索层（sm 以下顶栏无搜索框，点🔍进入） ── -->
-  <div v-if="mSearch" id="msearch-layer" class="fixed inset-0 z-[80] bg-slate-950/98 flex flex-col" style="backdrop-filter: blur(6px)">
+  <div v-if="mSearch" id="msearch-layer" class="fixed inset-0 z-[80] bg-slate-950/95 flex flex-col" style="backdrop-filter: blur(6px)">
     <div class="px-4 pt-4 pb-3 flex items-center gap-2 border-b border-slate-800/80">
       <div class="relative flex-1">
-        <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">🔍</span>
-        <input ref="mSearchInput" v-model="q" type="search" enterkeyhint="search" autocomplete="off"
+        <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500"><svg class="w-4 h-4" aria-hidden="true"><use href="#i-search"/></svg></span>
+        <input ref="mSearchInput" v-model="q" type="search" enterkeyhint="search" autocomplete="off" @keydown.enter.prevent="rememberQuery"
           placeholder="搜索番号 / 标题 / 演员"
           class="w-full pl-9 pr-8 py-2.5 bg-slate-900 border border-slate-800 rounded-lg text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500">
-        <span v-if="q" @click="q=''; mSearchInput && mSearchInput.focus()" class="absolute inset-y-0 right-0 pr-3 flex items-center cursor-pointer text-slate-500">✕</span>
+        <span v-if="q" @click="q=''; mSearchInput && mSearchInput.focus()" role="button" tabindex="0" aria-label="清空搜索" @keydown.enter.prevent="q=''; mSearchInput && mSearchInput.focus()" @keydown.space.prevent="q=''; mSearchInput && mSearchInput.focus()" class="absolute inset-y-0 right-0 pr-3 flex items-center cursor-pointer text-slate-500">✕</span>
       </div>
       <button @click="mSearch = false" class="px-3 py-2.5 rounded-lg bg-slate-800/80 border border-slate-700/60 text-xs text-slate-300 shrink-0">取消</button>
     </div>
@@ -779,8 +926,8 @@
       <!-- 近期搜索（本机 localStorage 记录，点词条直接回填搜索） -->
       <div v-if="!q && mRecent.length" class="space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-xs text-slate-400 font-bold">🕐 最近搜索</span>
-          <button @click="mRecent = []" class="text-[10px] text-slate-500 hover:text-slate-300">清空</button>
+          <span class="text-xs text-slate-400 font-bold">最近搜索</span>
+          <button @click="clearRecent" class="text-[10px] text-slate-500 hover:text-slate-300">清空</button>
         </div>
         <div class="flex flex-wrap gap-2">
           <button v-for="r in mRecent" :key="r" @click="q = r"
@@ -791,14 +938,14 @@
       <!-- 在线搜索结果 -->
       <div v-if="q && (findLoading || findItems.length || findError)" class="card-dark rounded-xl p-4 border border-sky-900/40">
         <div class="flex items-center gap-2 mb-3">
-          <span class="text-xs font-bold text-sky-400">🌐 在线搜索</span>
+          <span class="text-xs font-bold text-sky-400">在线搜索</span>
           <span class="text-[10px] text-slate-500 font-mono">javbus · {{ findItems.length }} 条</span>
           <span v-if="findLoading" class="text-[10px] text-slate-500 animate-pulse">搜索中…</span>
           <span v-if="findCached" class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400">缓存</span>
           <span v-if="findError" class="text-[10px] text-rose-400">{{ findError }}</span>
         </div>
         <div class="grid grid-cols-2 gap-3">
-          <div v-for="it in findItems" :key="it.code" class="rounded-lg overflow-hidden bg-slate-900/60 border border-slate-800 active:border-sky-700/60 transition-colors cursor-pointer" @click="openFoundMobile(it)">
+          <div v-for="it in findItems" :key="it.code" tabindex="0" role="button" @keydown.enter.prevent="openFoundMobile(it)" @keydown.space.prevent="openFoundMobile(it)" class="rounded-lg overflow-hidden bg-slate-900/60 border border-slate-800 active:border-sky-700/60 transition-colors cursor-pointer" @click="openFoundMobile(it)">
             <div class="relative aspect-[3/2] overflow-hidden bg-slate-900">
               <img v-if="it.cover" :src="coverSrc(it.cover)" loading="lazy" referrerpolicy="no-referrer"
                 :class="['w-full h-full object-cover', privacyCovers && 'privacy-blur']" @error="onCoverError($event)">
@@ -816,16 +963,16 @@
       <!-- 本地结果：直接复用库卡片网格 -->
       <div v-if="q" class="space-y-3">
         <div class="flex items-center justify-between">
-          <span class="text-xs text-slate-400 font-bold">📚 已入库 ({{ library.length }})</span>
+          <span class="text-xs text-slate-400 font-bold">已入库 ({{ library.length }})</span>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <article v-for="t in libView" :key="t.code || t.id" @click="openFoundMobile(t)"
             class="card-dark rounded-xl overflow-hidden flex flex-col cursor-pointer">
             <div class="relative aspect-[3/2] overflow-hidden bg-slate-900">
-              <img v-if="t.meta && t.meta.cover" :src="coverSrc(t.meta.cover)" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+              <img v-if="t.meta && (t.meta.cover || t.meta.cover_url)" :src="coverSrc(t.meta.cover || t.meta.cover_url)" loading="lazy" decoding="async" referrerpolicy="no-referrer"
                 :class="['w-full h-full object-cover', privacyCovers && 'privacy-blur']" @error="onCoverError($event)">
               <div v-else class="w-full h-full bg-gradient-to-br from-slate-800 to-slate-950 flex items-center justify-center text-slate-600/40 font-mono font-black text-lg">NO COVER</div>
-              <span v-if="privacyCovers && t.meta && t.meta.cover" class="privacy-tag">隐私模糊</span>
+              <span v-if="privacyCovers && t.meta && (t.meta.cover || t.meta.cover_url)" class="privacy-tag">隐私模糊</span>
               <span v-if="t.cat === 'image'" class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-900/80 text-slate-300 border border-slate-700/60">图片</span>
             </div>
             <div class="p-2">
@@ -840,7 +987,7 @@
   </div>
 
   <!-- ── toast ────────────────────────────────────────── -->
-  <div v-if="toastMsg" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-lg text-xs font-mono border"
+  <div v-if="toastMsg" role="status" aria-live="polite" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-lg text-xs font-mono border"
     :class="toastOk ? 'bg-emerald-950/90 text-emerald-300 border-emerald-800/60' : 'bg-rose-950/90 text-rose-300 border-rose-800/60'">{{ toastMsg }}</div>
 </div>
 
@@ -870,7 +1017,11 @@ async function api(path, opts) {
   if (!r.ok) throw new Error((j && j.error) || (r.status + " " + path));
   return j || {};
 }
-const post = (path, body) => api(path, {method: "POST", body: JSON.stringify(body || {})});
+const post = async (path, body) => {
+  const j = await api(path, {method: "POST", body: JSON.stringify(body || {})});
+  if (j && j.ok === false) throw new Error(j.error || "操作失败");
+  return j;
+};
 
 const COVER_R2 = "https://covers.master.us.kg/javbus/www.javbus.com";
 function fmtTime(sec) {
@@ -901,22 +1052,29 @@ createApp({
     const tasks = ref([]);
     const stats = ref({});
     const jobs = ref([]);
+    const jobSummary = ref({});
     const subs = ref([]);
     const backlogCounts = ref({});
     const settingsItems = ref({});
     const draft = ref({});
+    // 密钥字段是否明文显示（默认遮蔽）。按 key 记录，互不影响。
+    const secretShown = ref({});
+    // 设置初始快照：保存时只提交与它不同的键，避免全量提交误清密钥。
+    const settingsBase = ref({});
     const online = ref(false);
     const err = ref("");
     const detail = ref(null);
     const player = ref(null);
     const video = ref(null);
     const toastMsg = ref("");
+    const toastOk = ref(true);
     const saveMsg = ref("");
     const saveOk = ref(true);
     const magnet = ref("");
 
     // ── 新增功能 refs（隐私磨砂 / 在线搜索 / 待办 / 订阅表单 / 磁力 / 画廊） ──
-    const privacyCovers = ref(localStorage.getItem("privacyCovers") !== "0");
+    // 隐私模糊默认开启：换用 v2 key，避免旧版本 localStorage 里的 "0" 让升级后仍明文。
+    const privacyCovers = ref(localStorage.getItem("privacyCoversV2") !== "0");
     const findLoading = ref(false);
     const findItems = ref([]);
     const findCached = ref(false);
@@ -933,26 +1091,39 @@ createApp({
     let toastTimer = null;
     const toast = (msg, ok = true) => {
       toastMsg.value = msg;
+      toastOk.value = ok !== false;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => { toastMsg.value = ""; }, 3200);
     };
 
     const pages = computed(() => [
-      {id: "library", name: "媒体库", icon: "🎬", badge: String(stats.value.tasks || "")},
-      {id: "rows", name: "资产清单", icon: "📋", badge: String(tasks.value.length || "")},
-      {id: "queue", name: "队列订阅", icon: "⚡", badge: String(activeJobs.value.length || "")},
-      {id: "settings", name: "系统设置", icon: "⚙️", badge: ""},
+      {id: "library", name: "媒体库", short: "媒体库", icon: "i-film", badge: String(stats.value.tasks || "")},
+      {id: "rows", name: "资产清单", short: "资产", icon: "i-list", badge: String(tasks.value.length || "")},
+      {id: "queue", name: "队列订阅", short: "队列", icon: "i-bolt", badge: String(activeJobs.value.length || "")},
+      {id: "settings", name: "系统设置", short: "设置", icon: "i-gear", badge: ""},
     ]);
 
     const seriesList = computed(() => Array.from(new Set(tasks.value.map(t => t.series).filter(Boolean))).sort());
     const subsOn = computed(() => subs.value.filter(s => s.enabled).length);
-    const activeJobs = computed(() => jobs.value.filter(j => !["done", "failed", "removed", "cleaned"].includes(String(j.stage || "").toLowerCase())));
-    const doneJobs = computed(() => jobs.value.length - activeJobs.value.length);
+    const activeJobs = computed(() => jobs.value.filter(j => !["done", "failed", "removed", "cleaned", "cancelled", "stopped"].includes(String(j.stage || "").toLowerCase())));
+    const failedJobs = computed(() => jobs.value.filter(j => String(j.stage || "").toLowerCase() === "failed"));
+    const doneJobs = computed(() => {
+      const n = Number(jobSummary.value.done);
+      return Number.isFinite(n) ? n : jobs.value.filter(j => ["done", "completed", "success"].includes(String(j.stage || "").toLowerCase())).length;
+    });
+    // 继续观看：有进度未看完的视频，按最近观看时间倒序；最多 12 部
+    const continueList = computed(() => tasks.value
+      .filter(t => t.watch && !t.watch.done && Number(t.watch.pos) > 0 && t.cat !== "image")
+      .sort((a, b) => String((b.watch && b.watch.at) || "").localeCompare(String((a.watch && a.watch.at) || "")))
+      .slice(0, 12));
 
     const actorsOf = (t) => {
       const a = (t.meta && t.meta.actors) || [];
       return Array.isArray(a) ? a.join(", ") : String(a || "");
     };
+    // P2-11：categories 上游可能是字符串（normalize_meta 把 genres 直接映射、
+    // 不做列表归一），直接 .join 会抛错。统一走这个安全拼接。
+    const joinList = (a, sep) => Array.isArray(a) ? a.join(sep) : String(a || "");
 
     const library = computed(() => {
       const kw = q.value.trim().toLowerCase();
@@ -972,13 +1143,24 @@ createApp({
     // ── 手机全屏搜索层：顶栏 sm 以下隐藏搜索框，点🔍弹出本层，与桌面共用 q / findItems ──
     const mSearch = ref(false);
     const mSearchInput = ref(null);
-    const mRecent = ref(JSON.parse(localStorage.getItem("mRecent") || "[]"));
+    const readRecent = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("mRecent") || "[]");
+        return Array.isArray(raw) ? raw.filter(x => typeof x === "string").slice(0, 8) : [];
+      } catch (e) { return []; }
+    };
+    const mRecent = ref(readRecent());
     const pushRecent = (kw) => {
       const list = [kw, ...mRecent.value.filter(x => x !== kw)].slice(0, 8);
       mRecent.value = list;
       localStorage.setItem("mRecent", JSON.stringify(list));
     };
-    watch(q, (v) => { const kw = String(v || "").trim(); if (kw.length >= 2) pushRecent(kw); });
+    const rememberQuery = () => {
+      const kw = String(q.value || "").trim();
+      if (kw.length >= 2) pushRecent(kw);
+    };
+    // P2-14：清空最近搜索要同时清 localStorage，否则刷新后历史重现。
+    const clearRecent = () => { mRecent.value = []; localStorage.removeItem("mRecent"); };
     watch(mSearch, (open) => {
       if (open) nextTick(() => { if (mSearchInput.value) mSearchInput.value.focus(); });
       else if (document.activeElement) document.activeElement.blur();
@@ -1014,10 +1196,14 @@ createApp({
     watch([libMore, page, tasks], setupLibObserver);
     onUnmounted(() => { if (libObserver) libObserver.disconnect(); });
 
+    // 资产清单与媒体库共用 libLimit；没有 IntersectionObserver 的旧 WebView 也能手动加载。
+    const libMoreLabel = computed(() => "加载更多（剩余 " + Math.max(0, library.value.length - libView.value.length) + "）");
+
     const settingsGroups = computed(() => {
       const out = {};
       for (const key of Object.keys(settingsItems.value)) {
         const it = settingsItems.value[key] || {};
+        if (it.hidden) continue;                    // 隐藏项由专用授权入口处理，不在这里裸填
         const g = it.group || "其他";
         (out[g] = out[g] || {})[key] = it;
       }
@@ -1031,7 +1217,11 @@ createApp({
     });
 
     // 按档位切分：key 首屏平铺，advanced / auto 折叠
-    const tierRows = (items, tier) => {
+    // P2-3：模板里对每个 group 会多次调 tierRows（key/advanced/auto，其中
+    // advanced/auto 各调两次：一次判 v-if、一次取 length）。原来每次重渲染都
+    // 重遍历整组键。这里改成 computed：只随 settingsItems 变化重算一次，其余
+    // 走缓存。tierRows 仍保留为纯函数（供 computed 内部调用与外部兼容）。
+    const tierRowsOf = (items, tier) => {
       const out = [];
       for (const key of Object.keys(items || {})) {
         const it = items[key] || {};
@@ -1039,28 +1229,48 @@ createApp({
       }
       return out;
     };
+    const tierRows = (items, tier) => tierRowsOf(items, tier);
+    // group -> { key, advanced, auto } 的缓存表
+    const groupTiers = computed(() => {
+      const m = {};
+      for (const g of Object.keys(settingsGroups.value || {})) {
+        const items = settingsGroups.value[g];
+        m[g] = {
+          key: tierRowsOf(items, "key"),
+          advanced: tierRowsOf(items, "advanced"),
+          auto: tierRowsOf(items, "auto"),
+        };
+      }
+      return m;
+    });
+    const gKeyRows = (g) => (groupTiers.value[g] || {}).key || [];
+    const gAdvRows = (g) => (groupTiers.value[g] || {}).advanced || [];
+    const gAutoRows = (g) => (groupTiers.value[g] || {}).auto || [];
 
     const go = (id) => { page.value = id; location.hash = id; };
 
     // ── 隐私磨砂（缺口4）：顶栏开关，localStorage 记忆，默认开 ──
     const togglePrivacy = () => {
       privacyCovers.value = !privacyCovers.value;
-      localStorage.setItem("privacyCovers", privacyCovers.value ? "1" : "0");
+      localStorage.setItem("privacyCoversV2", privacyCovers.value ? "1" : "0");
       toast(privacyCovers.value ? "封面已打码" : "封面已恢复明文");
     };
 
     // ── 在线搜索（缺口6）：q 变化 debounce 400ms 调 /api/find（javbus.master.us.kg） ──
     let findTimer = null;
+    let findSeq = 0;
     const doFind = async (kw) => {
-      if (!kw || kw.length < 2) { findItems.value = []; findError.value = ""; return; }
+      const seq = ++findSeq;
+      if (!kw || kw.length < 2) { findItems.value = []; findError.value = ""; findLoading.value = false; return; }
       findLoading.value = true;
       findError.value = "";
       try {
         const d = await api("/api/find?q=" + encodeURIComponent(kw));
+        if (seq !== findSeq) return;   // 旧请求晚到，丢弃
         if (d.ok) { findItems.value = d.items || []; findCached.value = !!d.cached; }
         else { findError.value = d.error || "搜索失败"; findItems.value = []; }
-      } catch (e) { findError.value = (e.message || e); findItems.value = []; }
-      finally { findLoading.value = false; }
+      } catch (e) { if (seq === findSeq) { findError.value = (e.message || e); findItems.value = []; } }
+      finally { if (seq === findSeq) findLoading.value = false; }
     };
     watch(q, (v) => {
       clearTimeout(findTimer);
@@ -1068,6 +1278,7 @@ createApp({
     });
     const have = (code) => tasks.value.some(t => String(t.code || "") === String(code || ""));
     const openFound = async (it) => {
+      rememberQuery();
       const local = tasks.value.find(t => String(t.code || "") === String(it.code || ""));
       if (local) { openDetail(local); return; }
       // 不在库内：打开在线详情卡（封面+标题+搜磁力）
@@ -1160,7 +1371,7 @@ createApp({
       if (!s) { subForm.value = blankSubForm(); return; }
       const f = s.filters || {};
       subForm.value = {
-        id: s.id || s.key || "", actor: s.name || s.id || "", kind: s.kind || "actor", source: s.source || "javbus",
+        id: s.key || s.id || "", actor: s.name || s.id || "", kind: s.kind || "actor", source: s.source || "javbus",
         max_per_run: s.max_per_run ?? 3, max_size_gb: s.max_size_gb ?? 10,
         filters: {
           min_size_gb: f.min_size_gb ?? 0, min_seeders: f.min_seeders ?? 0,
@@ -1183,7 +1394,7 @@ createApp({
           toast("订阅已更新");
         } else {
           await post("/api/subs/add", {
-            actor: f.actor, kind: f.kind, source: f.source,
+            actor: f.actor, name: /^https?:\/\//i.test(f.actor) ? "" : f.actor, kind: f.kind, source: f.source,
             max_per_run: f.max_per_run, max_size_gb: f.max_size_gb, filters: f.filters,
           });
           toast("订阅已添加");
@@ -1196,7 +1407,7 @@ createApp({
     const removeSub = async (s) => {
       if (!confirm("删除订阅 " + (s.name || s.id) + " ？待办积压会保留。")) return;
       try {
-        await post("/api/subs/remove", { id: s.id || s.key });
+        await post("/api/subs/remove", { id: s.key || s.id });
         toast("订阅已删除");
         load();
       } catch (e) { toast("删除失败：" + (e.message || e), false); }
@@ -1204,8 +1415,10 @@ createApp({
 
     // ── 磁力（缺口7）：番号搜磁力 + whatslink 预览 + 入队 ──
     const fmtBytes = (n) => {
-      const num = Number(n) || 0;
-      if (!num) return "未知";
+      if (n === null || n === undefined || n === "") return "未知";
+      const num = Number(n);
+      if (!Number.isFinite(num)) return "未知";
+      if (num === 0) return "0 B";
       const units = ["B", "KB", "MB", "GB", "TB"];
       let i = 0, v = num;
       while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
@@ -1217,6 +1430,7 @@ createApp({
       magnetBusy.value = true;
       try {
         const d = await api("/api/magnets?code=" + encodeURIComponent(code));
+        if (d && d.ok === false) throw new Error(d.error || "磁力源返回错误");
         magnetItems.value = (d.items || []).map(m => ({ ...m, preview: null, _peek: false }));
         if (!magnetItems.value.length) toast("没搜到磁力（或站点暂时不可用）", false);
       } catch (e) { toast("搜磁力失败：" + (e.message || e), false); }
@@ -1232,17 +1446,20 @@ createApp({
       finally { mg._peek = false; }
     };
     const addMagnet = async (m) => {
+      if (magnetBusyAdd.value) return;
+      magnetBusyAdd.value = true;
       try {
         await post("/api/download", { text: m });
         toast("已加入下载队列");
         load();
       } catch (e) { toast("入队失败：" + (e.message || e), false); }
+      finally { magnetBusyAdd.value = false; }
     };
     const openShot = (url) => openShotUrl("/proxy?u=" + encodeURIComponent(url));
     const openShotUrl = (src) => { lightbox.value = { show: true, list: [src], i: 0 }; };
 
     // ── lightbox / previews（缺口5） ──
-    const previewsOf = (t) => (t && t.meta && Array.isArray(t.meta.previews)) ? t.meta.previews : [];
+    const previewsOf = (t) => { const m = (t && t.meta) || {}; if (Array.isArray(m.previews)) return m.previews; return Array.isArray(m.preview_urls) ? m.preview_urls : []; };
     const lightboxUrl = (u) => (/^https?:/.test(u) && !u.includes("covers.master.us.kg") && !u.includes("javbus.") && !u.includes("dmm.co")) ? "/proxy?u=" + encodeURIComponent(u) : u;
     const openLightbox = (list, i) => { lightbox.value = { show: true, list: list.slice(), i }; };
     const lightboxStep = (d) => {
@@ -1252,39 +1469,42 @@ createApp({
     };
 
     // ── 图片画廊（缺口8）：图片包逐文件取直链，绝不走视频取流 ──
-    const galleryResolve = async (g, i) => {
+    const galleryResolve = async (g, i, box = gallery.value) => {
       g.err = false;
       try {
-        const d = await api("/api/cloud/directlink?code=" + encodeURIComponent(gallery.value.code) + "&path=" + encodeURIComponent(g.path));
+        const d = await api("/api/cloud/directlink?code=" + encodeURIComponent(box.code) + "&path=" + encodeURIComponent(g.path));
+        if (gallery.value !== box) return;   // 已切到另一部图片包，丢弃旧响应
         if (d.ok && (d.play || d.link)) { g.src = d.play || d.link; }
         else { g.err = true; }
-      } catch (e) { g.err = true; }
+      } catch (e) { if (gallery.value === box) g.err = true; }
     };
     const openGallery = (t) => {
       const code = t.code || t.id || "";
       // path 可能是 "clouddrive2:迅雷云盘/…" 形式 —— directlink 只认挂载相对
       // 路径（rel 校验 startswith），带前缀必挂「文件路径与归档定位不符」，
       // 所以这里剥掉存储后端前缀。
-      const base = String(t.path || "").replace(/^[A-Za-z0-9_-]+:/, "").replace(/\/+$/, "");
+      const base = String(t.locator || t.path || "").replace(/^[A-Za-z0-9_-]+:/, "").replace(/\/+$/, "");
       const files = (t.files || []).filter(f => /\.(jpe?g|png|gif|webp|bmp|avif)$/i.test(f));
       if (!code) { toast("这条归档没有番号", false); return; }
       if (!files.length) { toast("这个包里没有图片文件", false); return; }
-      gallery.value = {
+      const box = {
         open: true, code, loading: true, files,
         items: files.map(f => ({ name: f, path: base ? base + "/" + f : f, src: "", err: false })),
       };
-      // 逐个解析直链（串行避免打爆云盘接口），解析一张显示一张
+      gallery.value = box;
+      // 逐个解析直链（串行避免打爆云盘接口），解析一张显示一张。
+      // 用局部 box 回写，快速切换另一部时旧循环不会污染新画廊。
       (async () => {
-        for (const [i, g] of gallery.value.items.entries()) {
-          if (!gallery.value.open) return;
-          await galleryResolve(g, i);
+        for (const [i, g] of box.items.entries()) {
+          if (!box.open || gallery.value !== box) return;
+          await galleryResolve(g, i, box);
         }
-        gallery.value.loading = false;
+        if (gallery.value === box) box.loading = false;
       })();
     };
     const closeGallery = () => { gallery.value.open = false; };
 
-    const load = async () => {
+    const load = async (opts = {}) => {
       err.value = "";
       try {
         const h = await api("/api/health");
@@ -1297,27 +1517,39 @@ createApp({
         const t = await api("/api/tasks");
         tasks.value = t.tasks || [];
         stats.value = t.stats || {};
-        const j = await api("/api/jobs").catch(() => ({jobs: []}));
+        const j = await api(`/api/jobs?limit=${jobLimit.value}`).catch(() => ({jobs: []}));
         jobs.value = j.jobs || [];
+        jobSummary.value = j.summary || {};
         const s = await api("/api/subs").catch(() => ({}));
         subs.value = s.subs || [];
         backlog.value = (s.backlog && typeof s.backlog === "object") ? s.backlog : { items: [], groups: {}, counts: {} };
         backlogCounts.value = (s.backlog && s.backlog.counts) || {};
         const st = await api("/api/settings").catch(() => ({items: {}}));
         settingsItems.value = st.items || {};
+        // 正在编辑设置时，轮询只更新可用项元数据，不覆盖用户尚未保存的 draft。
+        // 保存成功后由 saveSettings 传 resetSettings:true 强制回填。
+        if (!opts.resetSettings && settingsDirty.value) return;
         const d = {};
         for (const k of Object.keys(settingsItems.value)) d[k] = settingsItems.value[k].value;
         draft.value = d;
+        settingsBase.value = JSON.parse(JSON.stringify(d));   // 初始快照，用于「只提交改动键」
       } catch (e) {
         err.value = "加载失败：" + (e.message || e);
         online.value = false;
       }
     };
     const reload = () => { load(); toast("已刷新"); };
+    // 队列页轻量轮询：只拉 /api/jobs，3 秒一次，不再全量扫 /api/tasks
+    const jobLimit = ref(20);
+    const refreshJobs = async () => {
+      try { const j = await api(`/api/jobs?limit=${jobLimit.value}`); jobs.value = j.jobs || []; jobSummary.value = j.summary || {}; } catch (e) {}
+    };
+    const showMoreJobs = async () => { if (jobLimit.value >= 200) return; jobLimit.value += 20; await refreshJobs(); };
 
     const openDetail = (t) => {
       detail.value = t;
       magnetItems.value = [];
+      lightbox.value = { show: false, list: [], i: 0 };
     };
     const onCoverError = (e) => { e.target.style.visibility = "hidden"; };
 
@@ -1339,11 +1571,13 @@ createApp({
         const medias = (data.medias || [])
           .map(m => typeof m === "string" ? {name: "", url: m} : {name: m.name || "", url: m.url || m.link || m.play || ""})
           .filter(m => m.url);
+        // P2-13：用下标跟踪当前画质，避免不同画质恰好同 url 时多按钮同时高亮
+        const mediaIdx = Math.max(0, medias.findIndex(m => m.url === src));
         // 续播：看过且没看完的，从上次位置接着放
         const resumeAt = t.watch && !t.watch.done ? Math.max(0, Number(t.watch.pos) || 0) : 0;
         player.value = {
-          code, title: (t.meta && t.meta.title) || "", cover: coverSrc(t.meta && t.meta.cover),
-          src, medias,
+          code, title: (t.meta && t.meta.title) || "", cover: coverSrc(t.meta && (t.meta.cover || t.meta.cover_url)),
+          src, medias, mediaIdx,
           unplayable: data.playable === false,
           notice: data.playable === false ? "索引在文件末尾，Chrome 会自动去尾读取；若一直转圈请用「修复可播性」。" : "",
           meta: t.meta || {}, series: t.series || "", files: t.files || [],
@@ -1377,8 +1611,7 @@ createApp({
       const dur = Number(v.duration) || 0;
       const pos = Number(v.currentTime) || 0;
       if (!dur) return;
-      post("/api/watch", {code: p.code, pos: Math.round(pos), dur: Math.round(dur), done: pos / dur >= 0.9})
-        .catch(() => {});
+      return post("/api/watch", {code: p.code, pos: Math.round(pos), dur: Math.round(dur), done: pos / dur >= 0.9}).catch(() => {});
     };
     const onTime = () => {
       const p = player.value, v = video.value;
@@ -1396,19 +1629,36 @@ createApp({
         try { v.currentTime = p.resumeAt; } catch (e) { /* 时长还没就绪，下一次再试 */ }
       }
     };
-    const onEnded = () => { saveProgress(); load(); };
+    const onEnded = async () => { await saveProgress(); await load(); };
     const toggleFullscreen = () => {
       const el = video.value;
       if (!el) return;
       if (document.fullscreenElement) document.exitFullscreen();
       else if (el.requestFullscreen) el.requestFullscreen();
     };
-    // 键盘：空格 播放/暂停，←→ 快退快进，↑↓ 音量，F 全屏，Esc 关闭
+    // 键盘：空格 播放/暂停，←→ 快退快进，↑↓ 音量，F 全屏，Esc 关闭。
+    // P2-9：Esc 在任何层都生效（详情/订阅/相册/lightbox/手机搜索层），不再
+    // 只在播放器打开时才可用；且焦点在输入框/按钮等可交互元素上时不抢键。
     const onPlayerKey = (e) => {
-      if (!player.value) return;
-      const v = video.value;
       const k = e.key;
-      if (k === "Escape") { e.preventDefault(); closePlayer(); return; }
+      if (k === "Escape") {
+        // 从最上层弹层开始关，避免从详情里打开画廊时先关掉底层详情。
+        if (mSearch.value) { mSearch.value = false; return; }
+        if (gallery.value && gallery.value.open) { closeGallery(); return; }
+        if (lightbox.value && lightbox.value.show) { lightbox.value.show = false; return; }
+        if (player.value) { e.preventDefault(); closePlayer(); return; }
+        if (subForm.value) { subForm.value = null; return; }
+        if (detail.value) { detail.value = null; return; }
+        return;
+      }
+      if (!player.value) return;
+      // 焦点在可输入/可操作元素里时不劫持按键（按钮的 Space 必须留给按钮本身）
+      const target = e.target;
+      const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"
+        || target.tagName === "SELECT" || target.tagName === "BUTTON" || target.isContentEditable
+        || (target.closest && target.closest("button, a, [role=button]")));
+      if (typing) return;
+      const v = video.value;
       if (!v) return;
       if (k === " " || k === "k") { e.preventDefault(); v.paused ? v.play() : v.pause(); }
       else if (k === "ArrowRight") { e.preventDefault(); v.currentTime = Math.min(v.duration || 0, v.currentTime + 10); }
@@ -1417,26 +1667,55 @@ createApp({
       else if (k === "ArrowDown") { e.preventDefault(); v.volume = Math.max(0, v.volume - 0.1); }
       else if (k === "f" || k === "F") { e.preventDefault(); toggleFullscreen(); }
     };
-    const switchMedia = (m) => {
+    const switchMedia = (m, idx) => {
       if (!player.value || !m) return;
       const v = video.value;
       const at = v ? Number(v.currentTime) || 0 : 0;
+      // P2-10：切画质前先落一次进度（旧流的位置），切后清 resumeAt 防止
+      // 新流 metadata 到位时被旧续播点拽回去，并置 loading 显示转圈。
+      saveProgress();
       player.value.src = m.url;
-      // <video> 的 src 变了不会自己重新拉流，得手动 load()，并把进度带过去
+      // P2-13：按下标标记当前画质，避免同 url 多高亮
+      if (Number.isInteger(idx)) player.value.mediaIdx = idx;
+      player.value.resumeAt = 0;
+      player.value.resume = "";
+      player.value.loading = true;
+      // <video> 的 src 变了不会自己重新拉流，得手动 load()，并把进度带过去。
+      // currentTime 要等 metadata 就绪再设，太早设部分浏览器会丢弃 → 回到 0 秒。
       nextTick(() => {
         const el = video.value;
         if (!el) return;
         el.load();
-        if (at) el.currentTime = at;
+        if (at) {
+          const applyAt = () => {
+            try { el.currentTime = at; } catch (e) { /* 忽略 */ }
+            el.removeEventListener("loadedmetadata", applyAt);
+          };
+          el.addEventListener("loadedmetadata", applyAt);
+        }
       });
     };
-    const closePlayer = () => {
-      saveProgress();
-      const v = video.value;
+    const closePlayer = async () => {
+      // P2-16：先在本地把这条的观看进度就地更新（徽标立刻变），再走
+      // saveProgress 落库 + load 拉最新。之前只靠 load 会让关闭瞬间徽标闪旧值。
+      const p = player.value, v = video.value;
+      if (p && v) {
+        const dur = Number(v.duration) || 0, pos = Number(v.currentTime) || 0;
+        if (dur) {
+          const t = tasks.value.find(x => (x.code || x.id) === (p.code || p.id));
+          if (t) {
+            const pct = Math.min(100, pos / dur * 100);
+            t.watch = Object.assign({}, t.watch, {
+              pos: Math.round(pos), dur: Math.round(dur), pct, done: pos / dur >= 0.9,
+            });
+          }
+        }
+      }
+      await saveProgress();
       // 先断流再摘层：不 pause 的话音频会在层消失后继续响
       if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
       player.value = null;
-      load();
+      await load();
     };
 
     // ── 归档操作 ────────────────────────────────────────
@@ -1455,7 +1734,7 @@ createApp({
       } catch (e) { toast("保存失败：" + (e.message || e), false); }
     };
     const toggleFav = (t) => patchWatch(t, {fav: !(t.watch && t.watch.fav)});
-    const toggleDone = (t) => patchWatch(t, {done: !(t.watch && t.watch.done)});
+    const toggleDone = (t) => patchWatch(t, {done: !(t.watch && t.watch.done), pos: (t.watch && t.watch.pos) || 0, dur: (t.watch && t.watch.dur) || 0});
 
     const rename = async (t) => {
       const to = prompt("新的名称 / 番号：", t.code || t.id);
@@ -1469,7 +1748,7 @@ createApp({
     const remove = async (t) => {
       if (!confirm("删除归档 " + (t.code || t.id) + "？此操作不可撤销。")) return;
       try {
-        await post("/api/archive/delete", {code: t.code || t.id});
+        await post("/api/archive/delete", {code: t.code || t.id, confirm: true});
         detail.value = null;
         await load();
         toast("已删除");
@@ -1477,40 +1756,126 @@ createApp({
     };
 
     // ── 队列 / 订阅 ─────────────────────────────────────
+    // ── 入队（P2-15：加 in-flight 防连点，避免连弹重复 409 错误）──
+    const downloadBusy = ref(false);
+    const magnetBusyAdd = ref(false);
     const addDownload = async () => {
       const text = magnet.value.trim();
-      if (!text) return;
+      if (!text || downloadBusy.value) return;
+      downloadBusy.value = true;
       try {
         await post("/api/download", {text});
         magnet.value = "";
         await load();
         toast("已加入队列");
       } catch (e) { toast("加入失败：" + (e.message || e), false); }
+      finally { downloadBusy.value = false; }
     };
     const stopJob = async (j) => {
+      if (jobBusy.value[j.id]) return;
+      if (!confirm("停止任务 " + (j.code || j.id) + " ？已下载的分段会尽量保留。")) return;
+      jobBusy.value = { ...jobBusy.value, [j.id]: true };
       try { await post("/api/job/stop", {id: j.id}); await load(); toast("已停止"); }
       catch (e) { toast("停止失败：" + (e.message || e), false); }
+      finally { const m = { ...jobBusy.value }; delete m[j.id]; jobBusy.value = m; }
     };
+    const jobBusy = ref({});
+    const subBusy = ref({});
+    // ── 队列可读性：阶段中文名 / 速度 / ETA / 错误摘要 / 重试 ──
+    const JOB_STAGE_LABELS = {
+      queued: "排队中", downloading: "下载中", fetching: "取流中", transferring: "转存中",
+      uploading: "上传中", archiving: "归档中", organizing: "整理中", cloud: "云处理中",
+      deferred: "已推迟", paused: "已暂停", failed: "失败", done: "已完成",
+      cancelled: "已取消", stopped: "已停止",
+    };
+    const jobStageLabel = (s) => JOB_STAGE_LABELS[String(s || "").toLowerCase()] || (s || "");
+    const fmtSpeed = (n) => { const num = Number(n) || 0; return num > 0 ? fmtBytes(num) + "/s" : "—"; };
+    const jobEta = (j) => {
+      const total = Number(j.total) || 0, done = Number(j.downloaded) || 0, sp = Number(j.speed) || 0;
+      if (!total || !sp || done >= total) return "";
+      return fmtTime((total - done) / sp);
+    };
+    const jobErrorSummary = (j) => {
+      const e = String(j.error || j.detail || j.message || "");
+      if (/invalid_grant|invalid refresh token|refresh token/i.test(e)) return "迅雷登录已失效，请到「设置 → 存储」重新授权云添加。";
+      if (/云添加不可用/.test(e)) return "云添加不可用，请到「设置 → 存储」检查账号与离线落地目录。";
+      return e.length > 140 ? e.slice(0, 140) + "…" : (e || "任务失败，原因未记录");
+    };
+    const retryJob = async (j) => {
+      if (jobBusy.value[j.id]) return;
+      const src = j.source || j.magnet || j.url || "";
+      if (!src) { toast("这条任务没有可重试的磁力/直链", false); return; }
+      jobBusy.value = { ...jobBusy.value, [j.id]: true };
+      try { await post("/api/download", {text: src}); await load(); toast("已重新入队"); }
+      catch (e) { toast("重试失败：" + (e.message || e), false); }
+      finally { const m = { ...jobBusy.value }; delete m[j.id]; jobBusy.value = m; }
+    };
+    const jobClearing = ref(false);
+    const clearFinished = async () => {
+      if (jobClearing.value) return;
+      if (!confirm("清空所有已完成/已失败/已取消的任务记录？\n\n只删记录，不动已下载文件与归档。")) return;
+      jobClearing.value = true;
+      try { const d = await post("/api/jobs/clear", {}); await load(); toast(`已清理 ${d.count || 0} 条任务记录`); }
+      catch (e) { toast("清理失败：" + (e.message || e), false); }
+      finally { jobClearing.value = false; }
+    };
+    const goSettings = () => { go("settings"); nextTick(() => window.scrollTo({top: 0, behavior: "smooth"})); };
     const toggleSub = async (s) => {
-      try { await post("/api/subs/toggle", {id: s.id, enabled: !s.enabled}); await load(); }
+      const key = s.key || s.id;
+      if (subBusy.value[key]) return;
+      subBusy.value = { ...subBusy.value, [key]: true };
+      try { await post("/api/subs/toggle", {id: key, enabled: !s.enabled}); await load(); }
       catch (e) { toast("操作失败：" + (e.message || e), false); }
+      finally { const m = { ...subBusy.value }; delete m[key]; subBusy.value = m; }
     };
     const runSub = async (s) => {
-      try { await post("/api/subs/run", {id: s.id}); await load(); toast("已触发"); }
+      const key = s.key || s.id;
+      if (subBusy.value[key]) return;
+      subBusy.value = { ...subBusy.value, [key]: true };
+      try { await post("/api/subs/run", {id: key}); await load(); toast("已触发"); }
       catch (e) { toast("触发失败：" + (e.message || e), false); }
+      finally { const m = { ...subBusy.value }; delete m[key]; subBusy.value = m; }
     };
 
     // ── 设置 ────────────────────────────────────────────
+    const settingsSaving = ref(false);   // P1-15：保存中禁用按钮，防连点
+    // 是否有未保存改动：移动端吸底保存条只在脏状态出现，避免长期占用屏幕
+    const settingsDirty = computed(() => Object.keys(draft.value || {}).some(
+      (k) => JSON.stringify(draft.value[k]) !== JSON.stringify((settingsBase.value || {})[k])
+    ));
     const saveSettings = async () => {
+      if (settingsSaving.value) return;
+      settingsSaving.value = true;
       saveMsg.value = "保存中…";
       try {
-        const r = await post("/api/settings", {updates: draft.value});
-        if (r.ok === false) throw new Error(JSON.stringify(r.failed || r.error || "保存失败"));
+        // 只提交用户真改过的键（对比初始快照），避免全量 draft 把密钥等
+        // 未触碰字段当空串提交（配合后端 secret 空值 no-op，双保险）。
+        const changed = {};
+        for (const k of Object.keys(draft.value)) {
+          if (JSON.stringify(draft.value[k]) !== JSON.stringify(settingsBase.value[k])) {
+            changed[k] = draft.value[k];
+          }
+        }
+        // 密钥字段若用户没动（仍空串/未显示），根本不会进 changed —— 不会误清空。
+        const r = await post("/api/settings", {updates: changed});
+        if (r.ok === false) {
+          const saved = (r.saved || []).length;
+          const failed = Object.keys(r.failed || {});
+          saveOk.value = saved > 0;
+          saveMsg.value = saved > 0
+            ? `已保存 ${saved} 项，${failed.length} 项失败：${failed.join(", ")}`
+            : "保存失败：" + (r.error || "类型不匹配");
+          await load({resetSettings: true});
+          setTimeout(() => { saveMsg.value = ""; }, 6000);
+          return;
+        }
         saveOk.value = true; saveMsg.value = "已保存 " + ((r.saved || []).length) + " 项";
-        await load();
+        await load({resetSettings: true});
         setTimeout(() => { saveMsg.value = ""; }, 3000);
       } catch (e) {
         saveOk.value = false; saveMsg.value = "保存失败：" + (e.message || e);
+      } finally {
+        settingsSaving.value = false;
       }
     };
 
@@ -1518,31 +1883,62 @@ createApp({
                     "/search": "library", "/rows": "rows", "/queue": "queue",
                     "/subs": "queue", "/settings": "settings" };
 
+    // P2-6：保存定时器/监听器句柄，onUnmounted 里清理；且标签页隐藏时不轮询
+    // （/api/tasks 是全量归档扫描，隐藏时白跑）。可见时立即补一次。
+    let _pollTimer = null;
+    let _jobTimer = null;
+    let _onVisibility = null;
+    const _hashHandler = () => {
+      const v = (location.hash || "").replace("#", "");
+      if (["library", "rows", "queue", "settings"].includes(v)) page.value = v;
+    };
+
     onMounted(() => {
       const hash = (location.hash || "").replace("#", "");
       const path = location.pathname.replace(/\/+$/, "") || "/";
       if (["library", "rows", "queue", "settings"].includes(hash)) page.value = hash;
       else if (PATHS[path]) page.value = PATHS[path];
-      window.addEventListener("hashchange", () => {
-        const v = (location.hash || "").replace("#", "");
-        if (["library", "rows", "queue", "settings"].includes(v)) page.value = v;
-      });
+      window.addEventListener("hashchange", _hashHandler);
       document.addEventListener("keydown", onPlayerKey);
       load();
-      setInterval(load, 30000);
+      _pollTimer = setInterval(() => {
+        if (document.visibilityState === "hidden") return;   // 隐藏时不轮询
+        load();
+      }, 30000);
+      // 队列页 3 秒刷新进度；其它页面只有存在在传/失败任务时才轻量刷新
+      _jobTimer = setInterval(() => {
+        if (document.visibilityState === "hidden") return;
+        // 失败任务是历史记录，等用户进队列页再拉；否则会永久每 3 秒空转。
+        if (page.value === "queue" || activeJobs.value.length) refreshJobs();
+      }, 3000);
+      _onVisibility = () => {
+        if (document.visibilityState === "visible") load();
+        else saveProgress();   // P2-8：切走/最小化时把播放进度落一次
+      };
+      document.addEventListener("visibilitychange", _onVisibility);
+      // P2-8：关闭标签页/离开页面时也保存一次进度（pagehide 比 unload 可靠）
+      window.addEventListener("pagehide", saveProgress);
     });
-    onUnmounted(() => document.removeEventListener("keydown", onPlayerKey));
+    onUnmounted(() => {
+      document.removeEventListener("keydown", onPlayerKey);
+      window.removeEventListener("hashchange", _hashHandler);
+      if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+      if (_jobTimer) { clearInterval(_jobTimer); _jobTimer = null; }
+      if (_onVisibility) { document.removeEventListener("visibilitychange", _onVisibility); _onVisibility = null; }
+      window.removeEventListener("pagehide", saveProgress);
+    });
 
     return {
       page, q, kindFilter, seriesFilter, sortBy, tasks, stats, jobs, subs, backlogCounts,
-      settingsItems, draft, online, err, detail, player, video, toastMsg, saveMsg, saveOk, magnet,
-      pages, seriesList, subsOn, activeJobs, doneJobs, library, settingsGroups, tierRows,
-      libView, libMore, libLoadMore, libSentinel,
-      mSearch, mSearchInput, mRecent, openFoundMobile,
-      go, reload, load, openDetail, onCoverError, actorsOf, play, closePlayer,
+      settingsItems, draft, secretShown, settingsBase, settingsSaving, settingsDirty, online, err, detail, player, video, toastMsg, toastOk, saveMsg, saveOk, magnet,
+      pages, seriesList, subsOn, activeJobs, failedJobs, doneJobs, jobSummary, continueList, library, settingsGroups, tierRows,
+      libView, libMore, libMoreLabel, libLoadMore, libSentinel, gKeyRows, gAdvRows, gAutoRows,
+      mSearch, mSearchInput, mRecent, openFoundMobile, clearRecent, rememberQuery,
+      go, reload, load, openDetail, onCoverError, actorsOf, joinList, play, closePlayer,
       onTime, onMeta, onEnded, toggleFullscreen,
       switchMedia, repairFaststart,
-      toggleFav, toggleDone, rename, remove, addDownload, stopJob, toggleSub, runSub, saveSettings,
+      toggleFav, toggleDone, rename, remove, addDownload, downloadBusy, magnetBusyAdd, stopJob, jobBusy, jobClearing, clearFinished, jobLimit, showMoreJobs, toggleSub, subBusy, runSub, saveSettings,
+      fmtSpeed, jobEta, jobStageLabel, jobErrorSummary, retryJob, goSettings, refreshJobs,
       coverSrc, fmtTime,
       // 新增功能暴露
       privacyCovers, togglePrivacy,

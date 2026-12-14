@@ -186,7 +186,12 @@ def mark(data: dict, sub_key: str, code: str, state: str, note: str = "",
     item["note"] = note[:200]
     if job_id is not None:
         item["job_id"] = job_id
-    r = reason or item.get("reason") or reason_of(note)
+    # P1-17：旧 reason 不该压过新的 note。以前是
+    # `reason or item.get("reason") or reason_of(note)` —— 条目一旦有了 reason，
+    # 后续 mark(PENDING, "任务表里已有同番号任务") 这种新原因就被忽略，退避阶梯与
+    # REASON_MISS/REASON_FINAL 的自动跳过仍按旧 reason 走。改为：显式 reason 优先；
+    # 否则从**本条新 note** 推；推不出才沿用旧 reason。
+    r = reason or reason_of(note) or item.get("reason")
     if r:
         item["reason"] = r
     if reason_detail:
@@ -283,19 +288,25 @@ def counts(data: dict, sub_key: str) -> dict:
 
 
 def prune(data: dict, days: float = 90.0, keep: int = 500) -> int:
-    """老记录清理：只清已结束的，pending 永不删（删了就等于漏订）。"""
+    """老记录清理：只清已结束的，pending 永不删（删了就等于漏订）。
+
+    P1-16：QUEUED 是「正在飞」的条目（已提交任务、记着 job_id，任务失败时靠它
+    放回待办），绝不能当 closed 删 —— 而且 QUEUED 的 next_at 从 mark 起就不再
+    刷新，会沿用很久以前的时间戳，正好落进 cutoff 被误删，导致该番号永久漏订。
+    真正可清的只有 SKIPPED（已放弃）和 DONE（已完成）。
+    """
     cutoff = time.time() - max(1.0, days) * 86400
     removed = 0
     for sub_key, bucket in list(data.items()):
         closed = [(v.get("date") or "", code) for code, v in bucket.items()
-                  if v.get("state") in (QUEUED, SKIPPED)]
+                  if v.get("state") in (SKIPPED, DONE)]
         closed.sort()
         if len(closed) > keep:
             for _, code in closed[:len(closed) - keep]:
                 bucket.pop(code, None)
                 removed += 1
         for code, item in list(bucket.items()):
-            if item.get("state") in (QUEUED, SKIPPED, DONE) and float(item.get("next_at") or 0) < cutoff:
+            if item.get("state") in (SKIPPED, DONE) and float(item.get("next_at") or 0) < cutoff:
                 bucket.pop(code, None)
                 removed += 1
     return removed

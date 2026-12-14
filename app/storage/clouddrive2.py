@@ -485,9 +485,23 @@ class CloudDrive2(Backend):
         真机实测（2026-10-25）：`DeleteFile` 对空目录删得掉；对**非空**目录
         它会连里面的子目录一起删掉（递归语义）—— 所以这里先自己确认目录
         确实是空的，不空就拒绝，绝不把「递归删」当「删空壳」用。
+
+        因为 DeleteFile 实际是递归语义，空判一旦失准（列举接口瞬时少报）就会
+        把整棵子树删光。故双保险：
+          1) 拒绝删除根/一级目录（路径段太少），绝不让它指向归档根；
+          2) 连续两次列举都为空才删，降低「单次列举漏报」造成的误删。
         """
         target = self._p(dest)
+        clean = (dest or "").strip("/")
+        if not clean:
+            raise StorageError("clouddrive2 拒绝删除根目录")
+        # 路径段太少（如 /EMBY、/EMBY/国产剧）视为结构性目录，不当作可删空壳
+        if len([s for s in clean.split("/") if s]) < 2:
+            raise StorageError(f"clouddrive2 拒绝删除顶层目录：{dest}")
         try:
+            if self.list_dirs(dest) or self.list_files(dest):
+                raise StorageError(f"clouddrive2 目录非空，不删：{dest}")
+            # 二次确认：再列一次仍为空才动手，规避单次列举漏报
             if self.list_dirs(dest) or self.list_files(dest):
                 raise StorageError(f"clouddrive2 目录非空，不删：{dest}")
         except NotFoundError:

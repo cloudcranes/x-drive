@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from urllib.parse import quote
 
@@ -449,6 +450,15 @@ def _needs_refresh(margin: int = 300) -> bool:
 _REFRESH_FAILED_AT = 0.0
 REFRESH_COOLDOWN = float(os.getenv("XLPAN_REFRESH_COOLDOWN", "900") or 900)
 
+# 续期必须是**全局串行**的：refresh_token 是一次性的，续期成功即轮换。
+# 两个线程同时判定「该续了」并各自发一次续期，第二个用的是已被消费掉的旧
+# refresh_token（服务端返回 invalid_grant），而新 token 的写回也可能互相覆盖
+# —— 结果只能由用户从浏览器重新抄一次，期间所有云盘操作集体失败。
+# 两条路径确实会并发进来：常驻线程 xlp-refresh（web.py 的
+# _xunlei_refresh_loop）与任意请求线程（_get → auto_refresh）。
+# 用 RLock 是因为调用链里有 notify/web 设置读写，未来若在锁内再次进入也不自锁。
+_REFRESH_LOCK = threading.RLock()
+
 
 def _setting_float(key: str, fallback: float) -> float:
     """读一个浮点设置项，读不出来就用默认值。"""
@@ -532,10 +542,16 @@ def refresh_loop(interval: float | None = None, lead: float | None = None,
 def auto_refresh(*, client=None) -> dict:
     """过期自动续期，并把新 token 写回设置。返回续期结果（没过期则 skipped=True）。
 
-    续期失败会**发通知**：静默降级等于哑了——12 小时后所有直链/回收站/云端
-    操作集体失败，用户可能几天后才发现。修好（续期成功）后清掉提醒去重，
-    下次真失效时还能再提醒。
+    全程持 `_REFRESH_LOCK`：并发的第二个调用者拿到锁后会**重新**判断
+    `_needs_refresh()`（此时 token 已被上一个线程续好），直接走 skipped 分支，
+    绝不会拿同一个一次性 refresh_token 再消费一次。
     """
+    with _REFRESH_LOCK:
+        return _auto_refresh_locked(client=client)
+
+
+def _auto_refresh_locked(*, client=None) -> dict:
+    """`auto_refresh` 的实际实现。**调用方必须已持有 `_REFRESH_LOCK`。**"""
     global _REFRESH_FAILED_AT
     if not _needs_refresh():
         return {"ok": True, "skipped": True, "reason": "access_token 未临近过期"}

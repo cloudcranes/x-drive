@@ -6,10 +6,63 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
+try:                                    # 跨进程文件锁（POSIX）；Windows 上退回线程锁
+    import fcntl
+except ImportError:                     # pragma: no cover
+    fcntl = None
+
 OUTCOMES = ("ok", "partial", "no_media", "parse_fail", "download_fail", "upload_fail", "error")
+
+# 同进程内的写串行化：fcntl 只挡跨进程，同进程多线程仍可能撞车（flock 是
+# 进程级、非线程级），所以再叠一把模块内锁。所有写 metrics 的路径都经过
+# 这把锁 + 跨进程 flock（P1-18）。
+_WRITE_LOCK = threading.Lock()
+
+
+class _file_lock:
+    """对 metrics 文件加独占锁（跨进程 flock + 进程内 threading.Lock）。
+
+    以前 bump / record_timing 都是 load→改→写 `{path}.tmp`→replace，两个写者
+    并发时：① 后写覆盖先写，计数丢失；② 二者写同一个 `.tmp`，replace 可能把
+    半截内容换上去 → 下次 _load 走 JSONDecodeError 分支返回 {} → 指标静默清零。
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self.lock_path = f"{path}.lock"
+        self._fh = None
+
+    def __enter__(self):
+        _WRITE_LOCK.acquire()
+        try:
+            Path(self.lock_path).parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(self.lock_path, "a+")
+            if fcntl is not None:
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        except OSError:
+            self._fh = None       # 锁文件都开不了：至少线程锁还在
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._fh is not None:
+                if fcntl is not None:
+                    fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+                self._fh.close()
+        finally:
+            _WRITE_LOCK.release()
+        return False
+
+
+def _atomic_write(path: str, data: dict) -> None:
+    # tmp 名带 pid+tid：即便锁失效，也不会两个写者共用同一个 .tmp 互相截断
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _load(path: str) -> dict:
@@ -23,21 +76,20 @@ def _load(path: str) -> dict:
 def bump(path: str, outcome: str, detail: str = "") -> None:
     """累加一次结果。outcome 取 OUTCOMES 之一，未知值归到 error。"""
     outcome = outcome if outcome in OUTCOMES else "error"
-    data = _load(path)
-    total = data.setdefault("total", {})
-    total[outcome] = int(total.get(outcome, 0)) + 1
-    data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if outcome in ("ok", "partial"):
-        data["last_success"] = data["updated"]
-    if detail:
-        failures = data.setdefault("recent_failures", [])
-        failures.insert(0, {"at": data["updated"], "outcome": outcome, "detail": detail[:200]})
-        del failures[5:]
     try:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        tmp = f"{path}.tmp"
-        Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
+        with _file_lock(path):          # P1-18：读改写整段在锁内，避免并发丢计数/截断
+            data = _load(path)
+            total = data.setdefault("total", {})
+            total[outcome] = int(total.get(outcome, 0)) + 1
+            data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            if outcome in ("ok", "partial"):
+                data["last_success"] = data["updated"]
+            if detail:
+                failures = data.setdefault("recent_failures", [])
+                failures.insert(0, {"at": data["updated"], "outcome": outcome, "detail": detail[:200]})
+                del failures[5:]
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, data)
     except OSError:
         pass
 
@@ -89,43 +141,42 @@ def record_timing(path: str, timing: dict) -> None:
     只保留最近 50 条明细 + 每个阶段的累计/最大/平均，用于回答
     「到底慢在哪一步」这种问题 —— 之前完全没有这方面的数据。
     """
-    data = _load(path)
-    phases = data.setdefault("phases", {})
+    with _file_lock(path):              # P1-18：锁内重读，避免基于过期快照累加
+        data = _load(path)
+        phases = data.setdefault("phases", {})
 
-    for key in PHASES:
-        value = float(timing.get(key) or 0)
-        if value <= 0:
-            continue
-        bucket = phases.setdefault(key, {"count": 0, "sum": 0.0, "max": 0.0})
-        bucket["count"] = int(bucket.get("count", 0)) + 1
-        bucket["sum"] = round(float(bucket.get("sum", 0)) + value, 3)
-        bucket["max"] = round(max(float(bucket.get("max", 0)), value), 3)
+        for key in PHASES:
+            value = float(timing.get(key) or 0)
+            if value <= 0:
+                continue
+            bucket = phases.setdefault(key, {"count": 0, "sum": 0.0, "max": 0.0})
+            bucket["count"] = int(bucket.get("count", 0)) + 1
+            bucket["sum"] = round(float(bucket.get("sum", 0)) + value, 3)
+            bucket["max"] = round(max(float(bucket.get("max", 0)), value), 3)
 
-    total = float(timing.get("total") or 0)
-    if total > 0:
-        bucket = phases.setdefault("total", {"count": 0, "sum": 0.0, "max": 0.0})
-        bucket["count"] = int(bucket.get("count", 0)) + 1
-        bucket["sum"] = round(float(bucket.get("sum", 0)) + total, 3)
-        bucket["max"] = round(max(float(bucket.get("max", 0)), total), 3)
+        total = float(timing.get("total") or 0)
+        if total > 0:
+            bucket = phases.setdefault("total", {"count": 0, "sum": 0.0, "max": 0.0})
+            bucket["count"] = int(bucket.get("count", 0)) + 1
+            bucket["sum"] = round(float(bucket.get("sum", 0)) + total, 3)
+            bucket["max"] = round(max(float(bucket.get("max", 0)), total), 3)
 
-    recent = data.setdefault("recent_timings", [])
-    recent.insert(0, {
-        "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "code": (timing.get("code") or "")[:40],
-        "size": int(timing.get("size") or 0),
-        "outcome": (timing.get("outcome") or "ok")[:16],
-        **{k: round(float(timing.get(k) or 0), 2) for k in ("download", "organize", "upload", "total")},
-    })
-    del recent[50:]
+        recent = data.setdefault("recent_timings", [])
+        recent.insert(0, {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "code": (timing.get("code") or "")[:40],
+            "size": int(timing.get("size") or 0),
+            "outcome": (timing.get("outcome") or "ok")[:16],
+            **{k: round(float(timing.get(k) or 0), 2) for k in ("download", "organize", "upload", "total")},
+        })
+        del recent[50:]
 
-    data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    try:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        tmp = f"{path}.tmp"
-        Path(tmp).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        pass
+        data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, data)
+        except OSError:
+            pass
 
 
 def timing_snapshot(path: str) -> dict:

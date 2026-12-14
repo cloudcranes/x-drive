@@ -525,7 +525,7 @@ async def run_task(
     failures: list[str] = []
 
     for index, source in enumerate(sources, start=1):
-        code = codes_by_source.get(source) or ""
+        code = codes.key(codes_by_source.get(source) or "")
         key = code or f"job{index}"
 
         known = state.get(code) if code else None
@@ -885,7 +885,9 @@ async def on_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text("用法：`/del <番号>`，确认执行加 `--yes`")
         return
     state: dict = ctx.application.bot_data["state"]
-    key = codes.safe_folder(codes.normalize(target_code))
+    # key 与归档/去重同源（codes.key）：`/del MIMK-267ch` 也要能命中
+    # 归档时落下的 `MIMK-267`。旧的 normalize 只会大写，解不了 ch 后缀。
+    key = codes.safe_folder(codes.key(target_code))
     record = state.get(key)
     if not record:
         candidates = [k for k in state if k.upper() == key.upper()]
@@ -1058,9 +1060,10 @@ async def on_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("跳过过期消息 %s", message.message_id)
         return
     if user.id not in cfg.allowed:
-        await message.reply_text(
-            f"⛔ 未授权。你的 user id：{user.id}，把它加进 ALLOWED_USER_IDS 后重启。"
-        )
+        # 不回显 user id / 配置项名：那等于向任意陌生人确认 bot 存在并给出
+        # 「怎么加白名单」的操作说明。id 只写进服务端日志，运维照样查得到。
+        log.warning("拒绝未授权用户 %s 的消息", user.id)
+        await message.reply_text("⛔ 未授权。")
         return
     if not core.extract_urls(text):
         # 只发番号也认：自动按番号搜磁力，挑一条最像样的再走原流程
@@ -1411,7 +1414,9 @@ def main() -> None:
     if not cfg.token:
         sys.exit("缺少 TELEGRAM_BOT_TOKEN")
     if not cfg.allowed:
-        log.warning("ALLOWED_USER_IDS 为空：所有消息都会被拒绝")
+        # fail-fast：空白名单下 bot 会在线但拒绝所有人，还叠加「对陌生人回帖
+        # 说明怎么加白名单」的信息面。宁可不启动，也不要半死不活地跑着。
+        sys.exit("ALLOWED_USER_IDS 为空：拒绝启动（至少填一个 Telegram user id）")
     # 启动时打印一次闸门判定：运维据此确认 bot 与 web 读的是同一个判据
     gate = scheduling_gate(cfg)
     if gate["open"]:
@@ -1467,7 +1472,7 @@ def main() -> None:
     )
     # drop_pending_updates=False：停机期间用户发的链接不再被 Telegram 侧丢弃；
     # 旧的积压由 processed_update 里的时间窗过滤，避免重启后一次性补刷历史消息。
-    app.run_polling(drop_pending_updates=False, allowed_updates=["message"])
+    app.run_polling(drop_pending_updates=False, allowed_updates=["message"], bootstrap_retries=-1)
 
 
 if __name__ == "__main__":

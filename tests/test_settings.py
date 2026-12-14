@@ -91,6 +91,15 @@ def test_set_many_reports_failures(tmp_path):
     assert set(out["failed"]) == {"BAD_KEY", "CLOUD_LAND_TIMEOUT"}
 
 
+def test_set_many_atomic_does_not_write_on_any_failure(tmp_path):
+    s = _s(tmp_path)
+    before = s.get("CLOUD_POLL")
+    out = s.set_many({"CLOUD_POLL": 5, "BAD_KEY": 1}, atomic=True)
+    assert out["ok"] is False
+    assert out["saved"] == []
+    assert s.get("CLOUD_POLL") == before
+
+
 # ─────────────────────────────────────────── 快照与来源标注
 
 def test_snapshot_marks_source(tmp_path, monkeypatch):

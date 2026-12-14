@@ -56,7 +56,12 @@ def normalize(code: str) -> str:
 
 
 def detect(text: str) -> str | None:
-    """从文本里找番号；优先 FC2、HEYZO，其次通用格式。"""
+    """从文本里找番号；优先 FC2、HEYZO，其次通用格式。
+
+    `MIMK-267ch` 这类「数字后粘连字母后缀」的写法同样识别成 `MIMK-267`
+    （与 `canonical` 同一套规则）—— 去重/归档/删除必须拿到同一个 key，
+    否则带后缀的番号在去重时识别为 None，同一部会被反复重下。
+    """
     if not text:
         return None
     # 先看原文（文件名里的番号常在 URL 之后），再看剥离 URL 的文本
@@ -67,6 +72,14 @@ def detect(text: str) -> str | None:
         m = HEYZO_RE.search(source)
         if m:
             return normalize(f"HEYZO-{m.group(1)}")
+        # 数字后粘连字母后缀（MIMK-267ch / ABF-372CH）；编码/画质后缀不算
+        for match in GENERIC_RE_SUFFIX.finditer(source):
+            prefix, number, suffix = match.group(1).upper(), match.group(2), match.group(3).upper()
+            if prefix in BLOCK_PREFIX or number in BLOCK_NUMBER:
+                continue
+            if suffix in BLOCK_SUFFIX:
+                continue
+            return normalize(f"{prefix}-{number}")
         for match in GENERIC_RE.finditer(source):
             prefix, number = match.group(1).upper(), match.group(2)
             if prefix in BLOCK_PREFIX or prefix.isdigit():
@@ -103,6 +116,17 @@ def canonical(code: str) -> str:
         return normalize(f"{prefix}-{number}")
     found = detect(text)
     return found.upper() if found else ""
+
+
+def key(code: str) -> str:
+    """标准 key：能识别番号就用 `canonical`，识别不出退回大写去空白的原样。
+
+    去重、归档、删除三处**必须**用同一个函数算 key。以前分别是
+    detect / canonical / normalize，带后缀的番号在三处得到三种结果
+    （去重 None、归档 MIMK-267、删除 MIMK-267CH），表现为重复下载和
+    `/del` 找不到记录。
+    """
+    return canonical(code) or (code or "").strip().upper()
 
 def safe_folder(code: str) -> str:
     """番号用作目录名：只留字母数字和连字符。"""

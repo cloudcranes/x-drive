@@ -489,6 +489,13 @@ class Store:
                 "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [self._row(r) for r in rows]
 
+    def counts(self) -> dict[str, int]:
+        """全库按 stage 计数，供看板统计（不把全部任务行传给前端）。"""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage").fetchall()
+        return {str(r["stage"] or ""): int(r["n"]) for r in rows}
+
     def unfinished(self) -> list[dict]:
         marks = ",".join("?" * len(RUNNING))
         with self._conn() as conn:
@@ -801,6 +808,9 @@ class Store:
     # ------------------------------------------------------------ 备份与恢复
     def backup(self, target: str) -> str:
         """一致快照备份。用 sqlite 的 backup API，不是拷文件（WAL 下拷文件会缺页）。"""
+        target = os.path.abspath(target)
+        if not target.lower().endswith(".db"):
+            raise ValueError("backup target must end with .db")
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         with self._lock, self._conn() as src, sqlite3.connect(target) as dst:
             src.backup(dst)
@@ -810,9 +820,9 @@ class Store:
         """备份前给用户看的概览：多少任务、多少订阅与待办。"""
         with self._conn() as conn:
             jobs = conn.execute("SELECT COUNT(*) c FROM jobs").fetchone()["c"]
+            marks = ",".join("?" for _ in ACTIVE)
             active = conn.execute(
-                "SELECT COUNT(*) c FROM jobs WHERE stage IN ('queued','downloading',"
-                "'organizing','uploading','deferred')").fetchone()["c"]
+                f"SELECT COUNT(*) c FROM jobs WHERE stage IN ({marks})", ACTIVE).fetchone()["c"]
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             subs = conn.execute("SELECT COUNT(*) c FROM state WHERE key='subs'").fetchone()["c"]
             todo = conn.execute("SELECT COUNT(*) c FROM state WHERE key='backlog'").fetchone()["c"]

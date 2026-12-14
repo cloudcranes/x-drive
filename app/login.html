@@ -145,7 +145,7 @@
     <label for="p">密码</label>
     <div class="field">
       <input id="p" name="p" type="password" placeholder="输入密码" autocomplete="current-password" required>
-      <button class="toggle" id="toggle" type="button" aria-label="显示密码" title="显示密码">
+      <button class="toggle" id="toggle" type="button" aria-pressed="false" aria-label="显示密码" title="显示密码">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
              stroke-linecap="round" stroke-linejoin="round">
           <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
@@ -180,7 +180,27 @@ const form = $("form"), u = $("u"), p = $("p"), err = $("err"), go = $("go"), go
 function fail(msg){ err.textContent = msg; err.classList.remove("show"); void err.offsetWidth; err.classList.add("show"); }
 function reset(t){ go.disabled = false; goText.textContent = t; }
 
-$("toggle").addEventListener("click", () => { p.type = p.type === "password" ? "text" : "password"; });
+// P2-18：前端失败退避——连续失败后锁定按钮若干秒，减少暴力尝试。
+// 后端另有 IP 级限速（_login_rate_limited），这里只是给用户即时反馈。
+let failStreak = 0, lockTimer = null;
+function lockFor(sec){
+  go.disabled = true;
+  let left = sec;
+  const tick = () => {
+    goText.textContent = `稍后再试（${left}s）`;
+    if (left-- <= 0) { clearInterval(lockTimer); reset("进入控制台"); return; }
+  };
+  tick();
+  lockTimer = setInterval(tick, 1000);
+}
+
+$("toggle").addEventListener("click", () => {
+  const show = p.type === "password";
+  p.type = show ? "text" : "password";
+  // P2-18：可访问性——aria-pressed 反映「当前是否明文显示」
+  $("toggle").setAttribute("aria-pressed", show ? "true" : "false");
+  $("toggle").setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
+});
 p.addEventListener("keyup", e => {
   if (e.getModifierState && e.getModifierState("CapsLock")) fail("大写锁定已开启");
   else if (err.textContent === "大写锁定已开启") err.classList.remove("show");
@@ -200,13 +220,17 @@ form.addEventListener("submit", async e => {
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
+      failStreak = 0;
       goText.textContent = "登录成功";
       location.replace("/");
       return;
     }
-    reset("进入控制台");
-    if (res.status === 401) { fail(data.error || "账号或密码不正确"); p.select(); }
-    else fail("服务返回 " + res.status + "，请稍后重试");
+    if (res.status === 401) {
+      failStreak += 1;
+      if (failStreak >= 3) { fail("失败次数过多，请稍后重试"); lockFor(Math.min(60, 5 * failStreak)); return; }
+      fail(data.error || "账号或密码不正确"); p.select();
+    }
+    else { reset("进入控制台"); fail("服务返回 " + res.status + "，请稍后重试"); }
   } catch (e2) {
     reset("进入控制台");
     fail("无法连接服务：" + e2.message);
@@ -218,8 +242,11 @@ form.addEventListener("submit", async e => {
     const r = await fetch(BASE + "/api/health", {cache: "no-store"});
     if (!r.ok) return;
     const d = await r.json();
-    $("m-state").textContent = d.parse ? "在线" : "离线";
-    $("m-state").style.color = d.parse ? "" : "var(--violet)";
+    // P2-17：/api/health 没有 parse 字段（旧代码读 d.parse 恒 undefined → 永远
+    // 显示「离线」并染紫，即便服务正常）。用真实的 ok / state_readable 判定。
+    const online = d.ok === true && d.state_readable !== false;
+    $("m-state").textContent = online ? "在线" : "离线";
+    $("m-state").style.color = online ? "" : "var(--violet)";
     if (typeof d.tasks === "number") $("m-arch").textContent = d.tasks;
     if (typeof d.files === "number") $("m-file").textContent = d.files;
   } catch (e) { /* 统计失败不影响登录 */ }

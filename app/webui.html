@@ -6781,8 +6781,15 @@ if (typeof document !== "undefined" && document.addEventListener) {
 
 load();
 loadJobs();
-setInterval(load, 30000);
-setInterval(loadJobs, 3000);
+// P2-6（webui）：标签页切到后台时暂停 30s/3s 轮询，回来立刻补一次，
+// 省掉不可见时的空转请求（legacy 页也会被长期开在后台）。
+let _pollPause = false;
+document.addEventListener("visibilitychange", () => {
+  _pollPause = document.visibilityState === "hidden";
+  if (!_pollPause) { load(); loadJobs(); }
+});
+setInterval(() => { if (!_pollPause) load(); }, 30000);
+setInterval(() => { if (!_pollPause) loadJobs(); }, 3000);
 
 fetch(BASE + "/api/session", {cache: "no-store"})
   .then(r => r.ok ? r.json() : null)

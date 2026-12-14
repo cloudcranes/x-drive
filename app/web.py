@@ -1,7 +1,7 @@
 """看板 + 后台任务：读 /data/state.json 渲染卡片，并承接网页提交的下载/订阅/清理任务。
 
 零第三方依赖（标准库 http.server），与 bot 共用同一镜像，command 覆盖入口。
-环境变量：WEB_PORT(8080)、WEB_BIND(0.0.0.0)、WEB_AUTH(用户名:密码，可选，
+环境变量：WEB_PORT(8080)、WEB_BIND(127.0.0.1)、WEB_AUTH(用户名:密码，可选，
 设置后浏览器会弹原生登录框，401 时返回登录页)、STATE_PATH，以及文件后半部分
 列出的下载/上传/订阅/清理相关项。
 """
@@ -75,13 +75,16 @@ DAILY_PRUNE_DAYS = float(os.getenv("DAILY_PRUNE_DAYS", "30") or 30)
 DAILY_BACKLOG_PRUNE_DAYS = float(os.getenv("DAILY_BACKLOG_PRUNE_DAYS", "90") or 90)
 DAILY_BACKLOG_KEEP = int(os.getenv("DAILY_BACKLOG_KEEP", "500") or 500)
 
-BIND = os.getenv("WEB_BIND", "0.0.0.0")
+BIND = os.getenv("WEB_BIND", "127.0.0.1")
 PORT = int(os.getenv("WEB_PORT", "8080"))
 AUTH = os.getenv("WEB_AUTH", "").strip()
 HTML_PATH = Path(__file__).with_name("webui.html")
 LOGIN_PATH = Path(__file__).with_name("login.html")
 # 新版看板（Vue3 CDN 单文件）。旧版 webui.html 保留在 /legacy。
 TEMPLATE_PATH = Path(__file__).parent / "templates" / "index.html"
+
+# allinone 在同一进程内维护 bot 线程状态；单独跑网页时为 None（未知，不参与健康判定）。
+BOT_STATE: dict | None = None
 
 
 SESSION_COOKIE = "xd_session"
@@ -108,7 +111,37 @@ def session_ok(value: str) -> bool:
 def check_credentials(given: str) -> bool:
     user, _, password = given.partition(":")
     want_user, _, want_password = AUTH.partition(":")
-    return hmac.compare_digest(user, want_user) and hmac.compare_digest(password, want_password)
+    # hmac.compare_digest 的 str 重载只接受 ASCII；非 ASCII 密码会抛
+    # TypeError 直接 500。这里先编码成 bytes 再比较，任意 Unicode 都安全。
+    ok_user = hmac.compare_digest(user.encode("utf-8"), want_user.encode("utf-8"))
+    ok_pass = hmac.compare_digest(password.encode("utf-8"), want_password.encode("utf-8"))
+    return ok_user and ok_pass
+
+
+# ---- 登录限速：每个来源 IP 在时间窗内允许的失败次数 ----
+_LOGIN_WINDOW = 300          # 5 分钟窗口
+_LOGIN_MAX_FAILS = 10        # 窗口内最多失败次数
+_login_lock = threading.Lock()
+_login_fails: dict = {}      # ip -> [fail_ts, ...]（只保留窗口内的）
+
+
+def _login_rate_limited(ip: str) -> bool:
+    now = time.time()
+    with _login_lock:
+        hits = [t for t in _login_fails.get(ip, []) if now - t < _LOGIN_WINDOW]
+        _login_fails[ip] = hits
+        return len(hits) >= _LOGIN_MAX_FAILS
+
+
+def _login_note(ip: str, ok: bool) -> None:
+    now = time.time()
+    with _login_lock:
+        if ok:
+            _login_fails.pop(ip, None)
+            return
+        hits = [t for t in _login_fails.get(ip, []) if now - t < _LOGIN_WINDOW]
+        hits.append(now)
+        _login_fails[ip] = hits
 
 
 def pending_count() -> int:
@@ -139,7 +172,12 @@ def health() -> dict:
     except Exception:
         pass
     try:
-        ui_build = int(max(TEMPLATE_PATH.stat().st_mtime, HTML_PATH.stat().st_mtime))
+        # P2-7：新版看板的「版本号」只跟新版模板 (index.html) 的 mtime 挂钩。
+        # 以前取 max(index, webui.html)：改旧版 legacy 模板会让所有打开新版
+        # 页面的标签页整页 reload、丢掉正在编辑的设置表单，外部脚本反复 touch
+        # webui.html 还会造成 reload 风暴。webui.html 有自己的页面生命周期，
+        # 不该驱动新版看板刷新。
+        ui_build = int(TEMPLATE_PATH.stat().st_mtime)
     except OSError:
         ui_build = 0
     return {
@@ -148,6 +186,7 @@ def health() -> dict:
         "pending": pending_count(),
         **counts,
         "ui_build": ui_build,
+        "bot": BOT_STATE,
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
 
@@ -232,7 +271,7 @@ def set_settings(updates: dict) -> dict:
     否则「保存成功但下一次上传还走旧配置」。
     """
     try:
-        result = _get_settings().set_many(updates)
+        result = _get_settings().set_many(updates, atomic=True)
     except Exception as exc:
         log.warning("批量写设置失败：%s", exc)
         return {"ok": False, "saved": [], "failed": {"*": str(exc)[:120]}}
@@ -344,6 +383,10 @@ def job_update(job_id: str, **fields) -> bool:
     with _jobs_lock:
         record = JOBS.setdefault(job_id, {"id": job_id, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         record.update(fields)
+    # 终态就从内存 CANCEL 表里删掉（P1-6）：否则取消过的 job_id 永久占一个
+    # Event，长跑进程内存单调增长。这里在落库成功后清，不影响进行中的取消。
+    if fields.get("stage") in ("done", "failed", "cancelled"):
+        CANCEL.pop(job_id, None)
     return True
 
 
@@ -357,14 +400,18 @@ def _archive_lease(job_id: str, code: str = "") -> None:
 # 免得出现「内部写进去了、接口却查不到」的字段（排队位置曾整批丢掉）。
 JOB_FIELDS = ("id", "code", "source", "stage", "percent", "speed", "total", "downloaded",
               "folder", "link", "error", "retries", "owner", "xunlei_task",
-              "xunlei_ours", "keep_dir", "resume_from", "kept", "created_at", "updated_at")
+              "xunlei_ours", "keep_dir", "resume_from", "created_at", "updated_at")
 # 每条任务随 /api/jobs 附带的最近事件条数（时间线够画完全程，也不把响应撑大）
 JOB_EVENT_LIMIT = 50
 
 
-def jobs_snapshot() -> list[dict]:
+def jobs_snapshot(limit: int = 20) -> list[dict]:
     """任务列表：业务字段 + extra 里可展示的那几项，统一在这里拼。"""
-    items = _store().recent(20)
+    try:
+        limit = max(1, min(int(limit or 20), 200))
+    except (TypeError, ValueError):
+        limit = 20
+    items = _store().recent(limit)
     out = []
     for j in items:
         row = {k: j.get(k) for k in JOB_FIELDS}
@@ -380,6 +427,13 @@ def jobs_snapshot() -> list[dict]:
         row["events"] = _store().events(j.get("id"), limit=JOB_EVENT_LIMIT)
         out.append(row)
     return out
+
+
+def jobs_summary() -> dict:
+    """全库任务统计（按 stage 计数），不受 /api/jobs 只取最近 20 条的限制。"""
+    by_stage = _store().counts()
+    done = sum(by_stage.get(k, 0) for k in ("done", "completed", "success"))
+    return {"total": sum(by_stage.values()), "done": done, "by_stage": by_stage}
 
 
 def clear_jobs(stage: str = "") -> dict:
@@ -452,9 +506,18 @@ def recover_jobs() -> list[dict]:
     """重启后对账：把上次没跑完的任务捞出来，带上迅雷任务 id 供续接。
 
     返回待续任务，由调用方决定重新投递还是继续跟进（此处只读，不改状态）。
+
+    **faststart 任务不在此列**：它的 source 是 `faststart:<path>`，
+    不是磁力/直链。若把它当普通任务重新入队，下载环节会拿 `faststart:...`
+    去当 URL 解析（必然失败），或误当成同 code 的下载重跑，把修复任务污染成
+    下载任务。这类任务中断只能作废（用户可再点一次修复），由
+    requeue_unfinished 里落 failed。
     """
     out = []
     for job in _store().unfinished():
+        src = str(job["source"] or "")
+        if src.startswith("faststart:"):
+            continue
         out.append({"id": job["id"], "code": job["code"], "source": job["source"],
                     "stage": job["stage"], "xunlei_task": job["xunlei_task"]})
     if out:
@@ -589,6 +652,8 @@ IMG_ATTEMPTS = 3
 # 根本连不上 —— 必须由 web 服务转发。
 # 转发要支持 Range：<video> 靠 Range 头做拖动定位，不支持的话只能从头播。
 VIDEO_HOSTS = ("host.docker.internal", "127.0.0.1", "localhost")
+# 视频代理只允许 http/https 且不得带认证信息；端口不设限（CD2 端口可配）。
+VIDEO_SCHEMES = ("http", "https")
 VIDEO_TIMEOUT = 30.0
 # 单次转发的块大小：16MB 足够顺滑，又不至于把内存撑爆
 VIDEO_CHUNK = 16 * 1024 * 1024
@@ -644,6 +709,24 @@ def cancel_requested(job_id: str) -> bool:
     except Exception as exc:
         log.warning("读取消标记失败：%s", exc)
         return False
+
+
+def clear_cancel(job_id: str) -> None:
+    """抹掉任务的取消标记（库 + 内存），让重试的任务不被上一次取消卡住。
+
+    以前 web 侧从不调用 clear_cancel（P1-5）：用户在 web 上停过的任务被
+    requeue 重试时，库里的 cancel_requested 与内存 CANCEL 都还在，admit 后
+    第一次 require_lease 立刻抛 Cancelled —— 该任务在 web 进程内永远重试不了。
+    bot 侧有 clear_cancel 所以不受影响，两进程行为不一致。这里补齐，并在
+    requeue 入口调用。同时顺带把内存 CANCEL 里这条清掉，杜绝字典只增不删（P1-6）。
+    """
+    if not job_id:
+        return
+    try:
+        _store().clear_cancel(job_id)
+    except Exception as exc:
+        log.warning("清除任务 %s 的取消标记失败：%s", job_id, exc)
+    CANCEL.pop(job_id, None)
 
 
 class Cancelled(RuntimeError):
@@ -947,32 +1030,49 @@ def _update_archive_size(code: str, path: str, old_size: int, new_size: int) -> 
     每次都判「大小异常」—— 假告警，会把用户引去点「补传」。
     """
     try:
-        state = core.load_state(STATE) or {}
-        record = _find_archive_record(state, code)
-        if not record:
-            return
-        name = Path(path).name
-        manifest = dict(record.get("manifest") or {})
-        files = list(manifest.get("files") or [])
-        changed = False
-        for entry in files:
-            if isinstance(entry, dict) and entry.get("name") == name:
-                entry["size"] = int(new_size)
-                changed = True
-        if changed:
-            manifest["files"] = files
-            manifest["total_size"] = sum(int(f.get("size") or 0)
-                                        for f in files if isinstance(f, dict))
-        total = int(record.get("size") or 0)
-        new_total = max(0, total - int(old_size or 0) + int(new_size or 0))
-        updated = dict(record)
-        if changed:
-            updated["manifest"] = manifest
-        if new_total != total:
-            updated["size"] = new_total
-        if changed or new_total != total:
-            core.update_state(STATE, {code: updated})
-            log.info("faststart：已更新 %s 的归档大小（%d -> %d）", code, total, new_total)
+        # P1-14：以前 load→改→update 不是原子的，两次并发 faststart（或与
+        # _resume_loop/bot 并发）会读到同一份旧 record，各自按「total - old +
+        # new」累加，后写者覆盖先写者 → total_size 与实际字节漂移，
+        # verify_archive 之后持续报假「大小异常」。这里把读改写整段放进
+        # state_mutate 的事务/文件锁里，基于最新 record 计算。
+        def _apply(state: dict) -> dict:
+            record = _find_archive_record(state, code)
+            if not record:
+                return state
+            name = Path(path).name
+            manifest = dict(record.get("manifest") or {})
+            files = list(manifest.get("files") or [])
+            changed = False
+            for entry in files:
+                if isinstance(entry, dict) and entry.get("name") == name:
+                    entry["size"] = int(new_size)
+                    changed = True
+            if changed:
+                manifest["files"] = files
+                manifest["total_size"] = sum(int(f.get("size") or 0)
+                                            for f in files if isinstance(f, dict))
+            total = int(record.get("size") or 0)
+            new_total = max(0, total - int(old_size or 0) + int(new_size or 0))
+            updated = dict(record)
+            if changed:
+                updated["manifest"] = manifest
+            if new_total != total:
+                updated["size"] = new_total
+            if changed or new_total != total:
+                state[code] = updated
+                _apply.log = (total, new_total)  # noqa: SLF001 供调用后打日志
+            return state
+        _apply.log = None
+        # 归档 state 是独立文件（STATE），不是 jobs 库的 state 表：用 core 的
+        # 加锁读改写保证原子。core.update_state 已加锁，但「读-算-写」需在同一
+        # 把锁内完成，故直接用 core._locked 包住整体。
+        with core._locked(STATE):  # noqa: SLF001 内部加锁读改写
+            state = core.load_state(STATE) or {}
+            state = _apply(state)
+            core.save_state(STATE, state)
+        if _apply.log:
+            log.info("faststart：已更新 %s 的归档大小（%d -> %d）",
+                     code, _apply.log[0], _apply.log[1])
     except Exception as exc:                    # noqa: BLE001 回写失败不影响修复本身
         log.warning("faststart 后更新归档大小失败：%s", exc)
 
@@ -1042,6 +1142,9 @@ def faststart_archive(code: str) -> dict:
                 job_update(job_id, stage="done", error="",
                            extra={"faststart": out})
                 job_event(job_id, "done", out.get("message") or "修复完成")
+            elif out.get("cancelled"):
+                job_update(job_id, stage="cancelled", error="已停止")
+                job_event(job_id, "cancelled", "用户停止修复")
             else:
                 job_update(job_id, stage="failed", error=out.get("error") or "修复失败")
                 job_event(job_id, "failed", out.get("error") or "修复失败")
@@ -1052,8 +1155,24 @@ def faststart_archive(code: str) -> dict:
                 job_event(job_id, "failed", "后台线程异常退出")
             except Exception:
                 log.exception("faststart 任务 %s 的失败状态也没能落库", job_id)
+        finally:
+            with _threads_lock:
+                _threads.pop(job_id, None)
 
-    threading.Thread(target=work, daemon=True, name=f"faststart-{job_id}").start()
+    # 登记线程（P1-10）：stop_job 靠 _threads 判断「有没有在跑」，以前 faststart
+    # 线程不登记，停止按钮走进「排队中/不存在」分支返回假成功。
+    with _threads_lock:
+        _threads[job_id] = threading.current_thread()
+    try:
+        threading.Thread(target=work, daemon=True, name=f"faststart-{job_id}").start()
+    except Exception:
+        with _threads_lock:
+            _threads.pop(job_id, None)
+        try:
+            job_update(job_id, stage="failed", error="修复线程启动失败")
+        except Exception:
+            pass
+        return {"ok": False, "error": "修复线程启动失败"}
     return {"ok": True, "job_id": job_id, "code": key,
             "message": "已开始修复，进度看任务队列"}
 
@@ -1071,6 +1190,11 @@ def _parallel_download(job_id: str, link: str, local: Path) -> int:
     state = {"got": 0, "total": 0, "last": 0.0, "started": time.monotonic()}
 
     def on_progress(got: int, total: int) -> None:
+        # 取消检查（P1-10）：faststart 不经过 admit/租约体系，以前「停止」只写个
+        # 标记没人消费，数 GB 下载照跑到底还回传（假成功）。这里在进度回调里
+        # 消费取消标记，抛 FetchError 让下载中止、外层收尾落 cancelled。
+        if cancel_requested(job_id):
+            raise fastfetch.FetchError("用户已停止修复")
         state["got"] = got
         state["total"] = total
         now = time.monotonic()
@@ -1092,7 +1216,8 @@ def _parallel_download(job_id: str, link: str, local: Path) -> int:
     try:
         got = fastfetch.fetch(
             link, local, concurrency=concurrency,
-            timeout=VIDEO_TIMEOUT, progress=on_progress)
+            timeout=VIDEO_TIMEOUT, progress=on_progress,
+            cancel_check=lambda: cancel_requested(job_id))
     except fastfetch.FetchError as exc:
         log.warning("faststart：分块下载失败：%s", exc)
         raise
@@ -1247,6 +1372,11 @@ def _faststart_worker(job_id: str, backend, path: str, link: str, code: str) -> 
     except faststart.FaststartError as exc:
         return {"ok": False, "error": str(exc)[:200]}
     except Exception as exc:                    # noqa: BLE001
+        # 用户主动停止（进度回调里因 cancel_requested 抛的 FetchError）：落 cancelled
+        if cancel_requested(job_id):
+            log.info("faststart %s 已被用户停止", path)
+            return {"ok": False, "cancelled": True,
+                    "error": "已被用户停止"}
         log.warning("faststart 失败 %s：%s", path, exc)
         return {"ok": False, "error": f"重排失败：{str(exc)[:160]}"}
     finally:
@@ -1573,9 +1703,13 @@ def lease_alive(job_id: str) -> bool:
         return False
     try:
         return bool(_store().beat(job_id, owner))
-    except Exception as exc:      # 库暂时不可用不等于失租，别把任务误杀
-        log.warning("检查任务 %s 的租约失败：%s", job_id, exc)
-        return False
+    except Exception as exc:
+        # 库暂时不可用 ≠ 失租。早先这里 return False，配合 run_web_job 的
+        # 「if not lease_alive: return」会让失败任务永不写 failed、永久卡死。
+        # 现在：非「明确的失租」（beat 返回 False）而是抛异常时，按「仍在场」
+        # 处理，让收尾路径把 failed 落下去；真失租由 beat 返回 False 表达。
+        log.warning("检查任务 %s 的租约失败（按仍在场处理）：%s", job_id, exc)
+        return True
 
 
 def lease_begin(job_id: str, token: str | None = None) -> str:
@@ -1594,9 +1728,33 @@ def lease_begin(job_id: str, token: str | None = None) -> str:
     _EXECUTION.set((job_id, owner, _store()))
     # 先续一次：顺带把「这次持有的租约真的在库里属于我」验证一遍
     if not _store().beat(job_id, owner):
-        log.warning("任务 %s 的租约不在本线程手里，按失租处理", job_id)
-        with _lease_lock:
-            _lease_live[job_id] = False
+        # 区分「行还没人领」与「被别人领了」：行无人持有时先自己 claim 再续一次，
+        # 这样 lease_begin 可直接开始（调用方还没 claim 的场景，如测试/直连维护）；
+        # 真被别人持有则按失租处理。P1-1：失租时别把刚置的 False 又覆盖回 True。
+        row = _store().get(job_id) or {}
+        current = str(row.get("exec_owner") or "")
+        if not current:
+            try:
+                if _store().claim_owner(job_id, owner) and _store().beat(job_id, owner):
+                    log.info("任务 %s 开始时先领取了空置的租约", job_id)
+                else:
+                    log.warning("任务 %s 的租约不在本线程手里，按失租处理", job_id)
+                    with _lease_lock:
+                        _lease_live[job_id] = False
+                    return owner
+            except Exception as exc:
+                log.warning("任务 %s 领取租约失败，按失租处理：%s", job_id, exc)
+                with _lease_lock:
+                    _lease_live[job_id] = False
+                return owner
+        else:
+            log.warning("任务 %s 的租约不在本线程手里，按失租处理", job_id)
+            with _lease_lock:
+                _lease_live[job_id] = False
+            # 失租就别起心跳线程、也别在下面把 _lease_live 复位成 True ——
+            # 否则刚判的「失租」会被立刻覆盖回「在场」（P1-1）。调用方拿到
+            # token 后 require_lease 会因 _lease_live=False 立刻抛 LossOfLease。
+            return owner
 
     stop = threading.Event()
 
@@ -1645,6 +1803,12 @@ def lease_begin(job_id: str, token: str | None = None) -> str:
 def lease_end(job_id: str) -> None:
     """Release only this execution; never stop a replacement heartbeat."""
     owner = execution_owner(job_id)
+    # ContextVar 在新线程不继承、或 _store() 实例被替换让 execution_owner 判定
+    # 失败时会返回空 —— 此时若直接放弃，既不清理内存表也不 release 库租约，
+    # 心跳线程也不停，租约被永久续期（P1-9）。回退用 LEASES 里记的 token。
+    if not owner:
+        with _lease_lock:
+            owner = LEASES.get(job_id, "")
     with _lease_lock:
         stop = None
         if owner and LEASES.get(job_id) == owner:
@@ -1703,6 +1867,24 @@ def run_web_job(job_id: str, source: str, code: str) -> None:
     clock = {"land": 0.0, "organize": 0.0, "clean": 0.0}
     done_code, done_size = code, 0
     ok_run = False
+    # P1-15：归档落盘（core.update_state）与任务终态（job_update done）不是原子的。
+    # 若在两者之间崩溃，重启 requeue 会重跑整条 _cloud_run 再归档一遍（时间戳、
+    # meta、infohash 可能变化，甚至会重搬/覆盖同名目录）。这里先查归档表：
+    # 若这条 code 已有完整归档记录，说明上次其实已经归档成功，直接补写终态即可，
+    # 不再重跑 OCR/下载/整理 —— 从根上消除「重复归档」。
+    try:
+        existing = _find_archive_record(core.load_state(STATE), code)
+    except Exception:
+        existing = None
+    if existing and (existing.get("manifest") or existing.get("size")):
+        log.info("任务 %s 的归档 %s 已存在，跳过重跑，直接补写终态", job_id, code)
+        extra = {**((_store().get(job_id) or {}).get("extra") or {}), "cloud": existing}
+        extra.pop("cloud_submit", None)
+        if job_update(job_id, stage="done", code=code, folder=existing.get("folder") or code,
+                      size=int(existing.get("size") or 0), error="", extra=extra):
+            job_event(job_id, "done", f"{code} 已归档（重启补写终态）")
+        lease_end(job_id)
+        return
     try:
         job_event(job_id, "stage", "cloud 云盘离线下载")
         out = _cloud_run(job_id, source, code, key, clock)
@@ -1922,18 +2104,42 @@ def admit(job_id: str) -> bool:
                 _threads.pop(job_id, None)
             with _admit_lock:
                 _active_jobs.discard(job_id)
+            # 兜底释放租约（P1-8）：run_web_job 自身 finally 已经 lease_end 过，
+            # 但若异常发生在 run_web_job 之外的 _remember_thread / _EXECUTION.set
+            # 之前，租约与 LEASES 就没机会释放，任务会卡在 downloading。
+            # lease_end 是幂等的（owner 不匹配就什么都不做），重复调用无害。
+            try:
+                lease_end(job_id)
+            except Exception:
+                log.exception("任务 %s 兜底释放租约失败", job_id)
+            _EXECUTION.set(None)       # 线程不复用，但别把当前任务身份留给后续代码
             _queue_wake.set()          # 叫醒调度线程，立刻给下一条补位
 
     try:
         threading.Thread(target=work, daemon=True, name=f"job-{job_id}").start()
     except Exception:
         log.exception("任务 %s 的后台线程启动失败", job_id)
+        # P1-7：线程起不来，租约已 claim（库里 exec_owner=token）却没人执行。
+        # ① 先把 _EXECUTION 设好，让 job_update/release 用对 owner（否则
+        #    update_cas(job_id,"") 打不中带 exec_owner=token 的行，failed 写不进去）；
+        # ② 落 failed 后释放租约，别让它冻结在库里等 120s 超时。
+        try:
+            _EXECUTION.set((job_id, token, _store()))
+        except Exception:
+            pass
         with _admit_lock:
             _active_jobs.discard(job_id)
         try:
             job_update(job_id, stage="failed", error="后台线程启动失败，详见服务日志")
         except Exception:
             log.exception("任务 %s 的失败状态也没能落库", job_id)
+        with _lease_lock:
+            LEASES.pop(job_id, None)
+            _lease_live.pop(job_id, None)
+        try:
+            _store().release(job_id, token)
+        except Exception:
+            log.exception("任务 %s 启动失败后释放租约失败", job_id)
         _queue_wake.set()
         return False
     return True
@@ -1984,6 +2190,9 @@ def requeue(job_id: str, source: str, code: str, stage: str = "queued") -> bool:
         _store().release(job_id, owner)
     elif owner and float(job.get("exec_beat") or 0) >= time.time() - store.STALE_BEAT:
         return False
+    # 重试前抹掉上一次的取消标记，否则 admit 后第一次 require_lease 立刻抛
+    # Cancelled，任务在 web 进程内永远重试不了（P1-5）。
+    clear_cancel(job_id)
     if not int(job.get("total") or 0) and code:
         # 体积未知就按同系列历史中位数估，否则闸门把 need 当 0 直接放行
         guess = series_median(code, core.load_state(STATE))
@@ -2067,7 +2276,16 @@ def _defer_loop() -> None:
                     if not _store().claim_due(job["id"]):
                         continue
                     log.info("延期任务 %s 到期，重新入队（%s）", job["id"], job["code"])
-                    requeue(job["id"], job["source"], job["code"])
+                    # 忽略返回值会让任务悬挂（P1-3）：claim_due 已经把 deferred
+                    # 消费掉且不可回滚，若 requeue 返回 False（另一执行者持新鲜
+                    # 租约），任务就既不在 WAITING 也没有 defer_until，永久悬挂。
+                    # 此时把它落回 deferred 等下一轮，保证总有路径再投它。
+                    if not requeue(job["id"], job["source"], job["code"]):
+                        try:
+                            _store().update_cas(job["id"], "", stage="deferred",
+                                                error="延期到期后入队被拒（租约仍新鲜），下一轮重试")
+                        except Exception as exc:      # noqa: BLE001
+                            log.warning("延期任务 %s 回退 deferred 失败：%s", job["id"], exc)
                 except Exception as exc:      # 单条出错不能拖住其余延期任务
                     log.warning("延期任务 %s 入队失败：%s", job["id"], exc)
         except Exception as exc:
@@ -2096,7 +2314,14 @@ def requeue_unfinished(reason: str = "进程重启") -> dict:
             # 整理/上传中断的也重跑整条流程：下载会因 infohash 复用直接命中
             job_event(job["id"], "resumed",
                       f"{reason}，重新入队（原阶段 {job.get('stage') or '未知'}）")
-            requeue(job["id"], job["source"], job["code"])
+            # 忽略返回值会让统计失真、任务被静默丢弃（P1-4）：requeue 因租约仍
+            # 新鲜返回 False 时任务没进队列，旧代码却无条件 +1「已入队」。这里
+            # 区分：真正入队才算 requeued，被拒的记 failed 并保留原状态待下轮。
+            if not requeue(job["id"], job["source"], job["code"]):
+                out["failed"] += 1
+                out["errors"].append(f"{job.get('id')}：租约仍新鲜，本轮未入队")
+                log.warning("恢复任务 %s 未入队（租约仍新鲜），留待下一轮", job.get("id"))
+                continue
         except Exception as exc:     # 单条坏掉不能让整批恢复中断
             out["failed"] += 1
             out["errors"].append(f"{job.get('id')}：{str(exc)[:120]}")
@@ -2113,11 +2338,20 @@ def _xunlei_refresh_loop() -> None:
 
     单独包一层是为了：web 侧的日志/配置习惯与 xunleipan 那边一致，
     而且启动失败不该拖垮整个 web 进程。
+
+    refresh_loop 内部虽是 while True，但若它在进循环之前（如读设置
+    _setting_float、算 margin）抛错，异常会逃出整个函数，线程就此永久退出，
+    token 再也不会被续 —— access_token 过期后所有云添加全部失败且无告警
+    （P1-12）。这里包一层永不退出的重试：出错记日志，隔一会重开。
     """
-    try:
-        xunleipan.refresh_loop()
-    except Exception as exc:                # noqa: BLE001 续期线程不能拖垮主进程
-        log.warning("迅雷凭据续期线程退出：%s", exc)
+    while True:
+        try:
+            xunleipan.refresh_loop()
+            # 正常返回（refresh_loop 设计上不返回）：也按异常处理，重开
+            log.warning("迅雷凭据续期循环意外返回，10 分钟后重启")
+        except Exception as exc:                # noqa: BLE001 续期线程不能拖垮主进程
+            log.warning("迅雷凭据续期线程异常退出，10 分钟后重启：%s", exc)
+        time.sleep(600)
 
 
 def _resume_loop() -> None:
@@ -2198,6 +2432,14 @@ def _daily_tick(now: float | None = None) -> dict:
         log.warning("清理待办老记录出错：%s", exc)
         out["backlog_prune_error"] = str(exc)[:200]
 
+    # 只有「汇总真的发出去了」才记日期（P1-13）。以前无论成败都无条件记，
+    # 汇总一旦抛异常（notify 失败/统计读取失败）当天就永久丢失且不重试 ——
+    # 与函数开头「发失败就当作没跑过，明天重试」的注释正好相反。
+    # 注意只记 day：失败时不记，明天 _daily_tick 会重跑整轮。
+    if out.get("digest_error"):
+        log.warning("每日 tick %s：汇总发送失败，今天不记为已跑，明天重试", day)
+        out["state_error"] = "汇总失败，未记录日期"
+        return out
     try:
         _store().state_put({DAILY_TICK_KEY: {"day": day,
                                             "at": time.strftime("%Y-%m-%d %H:%M:%S")}})
@@ -2240,7 +2482,7 @@ def _new_job_id() -> str:
 def start_job(source: str, code: str, info: dict | None = None) -> str:
     """登记任务并尝试放行。同番号已有未结束任务时返回空串（调用方据此回 409）。"""
     job_id = _new_job_id()
-    if not _store().start(job_id, code, source[:300], owner="web"):
+    if not _store().start(job_id, code, source[:2000], owner="web"):
         return ""
     # 入队事件由 store.start 与登记一起落库（时间戳一致），这里不再重复记
     job_update(job_id, stage="queued", percent=0.0, speed=0)
@@ -2840,8 +3082,8 @@ def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
     def _order(item):
         _, _sub = item
         pri = _subs_schedule(_sub)["priority"]
-        _budget = max(1, int(_sub.get("max_per_run") or 1))
-        if int(_sub.get("last_started") or 0) >= _budget:
+        _budget = max(1, subscribe._num(_sub.get("max_per_run") or 1, int, 1))
+        if subscribe._num(_sub.get("last_started") or 0, int) >= _budget:
             pri -= 1
         return -pri
 
@@ -2853,8 +3095,9 @@ def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
         # 后台轮询才看「到期没」；手动「立即检查」一律放行
         if respect_schedule and not _subs_due(sub):
             continue
-        budget = max(1, int(sub.get("max_per_run") or 1))
-        max_gb = float(sub.get("max_size_gb") or 0)
+        # 配置是用户手填的：坏值退回默认，不能让它把整轮（含后续所有订阅）带走
+        budget = max(1, subscribe._num(sub.get("max_per_run") or 1, int, 1))
+        max_gb = max(0.0, subscribe._num(sub.get("max_size_gb") or 0, float))
         filters = subscribe.sub_filters(sub)
         full_series = bool(filters.get("full_series"))
         sch = _subs_schedule(sub)
@@ -2997,7 +3240,7 @@ def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
             data[key]["stall_rounds"] = 0
             data[key]["last_progress_at"] = data[key]["last_run"]
         else:
-            data[key]["stall_rounds"] = int(sub.get("stall_rounds") or 0) + 1
+            data[key]["stall_rounds"] = subscribe._num(sub.get("stall_rounds") or 0, int) + 1
         if started:
             last = f"新片 {len(started)} 部，待办 {tally[backlog.PENDING]} 部"
         elif error:
@@ -3026,7 +3269,7 @@ def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
                     stuck_n = max(1, int(get_setting("SUBS_STUCK_PENDING") or 5))
                 except Exception:
                     stuck_n = 5
-                if tally[backlog.PENDING] >= stuck_n and int(data[key].get("stall_rounds") or 0) >= 3:
+                if tally[backlog.PENDING] >= stuck_n and subscribe._num(data[key].get("stall_rounds") or 0, int) >= 3:
                     notify.subs_stuck(sub.get("name") or key, tally[backlog.PENDING], last)
             except Exception:
                 log.exception("订阅通知发送失败")
@@ -3553,6 +3796,14 @@ def watch_update(code: str, pos=None, dur=None, done=None, fav=None) -> dict:
     return watch_view().get(code) or {}
 
 
+def _safe_locator(record: dict) -> str:
+    """给前端画廊用的归档定位；旧记录缺少 path 时也能取到目录。"""
+    try:
+        return archive_locator(record)
+    except Exception:                       # noqa: BLE001
+        return ""
+
+
 def collect() -> dict:
     """把 state 摊成看板要的列表：每条 = 一个番号。"""
     state = core.load_state(STATE)
@@ -3571,6 +3822,7 @@ def collect() -> dict:
                 "series": series_of(code),
                 "link": item.get("link") or "",
                 "path": item.get("path") or "",
+                "locator": _safe_locator(item),
                 "cleanup_pending": item.get("cleanup_pending") or [],
                 "at": at,
                 "month": at[:7],
@@ -3618,20 +3870,42 @@ LEGACY_VIEW_PATHS = {"/logs": "logs", "/maint": "maint"}
 class Handler(BaseHTTPRequestHandler):
     server_version = "x-drive-web"
     protocol_version = "HTTP/1.1"
+    # keep-alive 的空闲/读超时：超过就断开连接、线程回收。否则一条不发完整请求的
+    # keep-alive 连接会永久独占一个线程（连接耗尽 DoS）。60s 足够慢客户端。
+    timeout = 60
 
-    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None,
+              head: bool = False) -> None:
         extra = dict(extra or {})
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         # 允许调用方覆盖，避免出现两个 Content-Length / Cache-Control
         self.send_header("Cache-Control", extra.pop("Cache-Control", "no-store"))
+        # P2-19 纵深防御安全头（默认值，调用方可在 extra 里覆盖）：
+        # X-Content-Type-Options 挡 MIME 嗅探（图片代理回显上游 Content-Type 时尤其重要）；
+        # X-Frame-Options 挡点击劫持；Referrer-Policy 不外泄路径。
+        # 注意不设 CSP：三份前端都用了内联 <script>/Vue 内联表达式，一刀切的
+        # CSP 会把界面打死。这里只做不会误伤的几个头。
+        self.send_header("X-Content-Type-Options",
+                         extra.pop("X-Content-Type-Options", "nosniff"))
+        self.send_header("X-Frame-Options",
+                         extra.pop("X-Frame-Options", "SAMEORIGIN"))
+        self.send_header("Referrer-Policy",
+                         extra.pop("Referrer-Policy", "same-origin"))
         for key, value in extra.items():
             if key.lower() == "content-length":
                 continue
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        # HEAD 请求只回头、不带 body（否则语义错误，代理/客户端会挂起或错帧）
+        if head or getattr(self, "_head_only", False):
+            return
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # 客户端提前断开是常态（视频拖动、切页），不该刷堆栈
+            pass
 
     def _drain(self) -> None:
         """读掉请求体：鉴权失败直接返回时不读，残留字节会被当成下一个请求解析，日志里刷 400。"""
@@ -3683,6 +3957,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (标准库命名)
         path = urlsplit(self.path).path
         if path == "/api/login":
+            if _login_rate_limited(self.client_address[0]):
+                self._json({"ok": False, "error": "尝试过于频繁，请稍后再试"}, 429)
+                return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 payload = json.loads(self.rfile.read(min(length, 4096)) or b"{}")
@@ -3691,13 +3968,35 @@ class Handler(BaseHTTPRequestHandler):
                 return
             creds = f"{payload.get('user','')}:{payload.get('password','')}"
             if not AUTH or check_credentials(creds):
+                _login_note(self.client_address[0], ok=True)
+                # 反向代理后面 TLS 常在代理层终止，这里没有可靠判据；
+                # Secure 只在检测到 https（X-Forwarded-Proto）时才加。
+                proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+                secure_attr = "; Secure" if proto == "https" else ""
                 cookie = (
                     f"{SESSION_COOKIE}={make_session()}; Path=/; Max-Age={SESSION_TTL}; "
-                    "HttpOnly; SameSite=Lax"
+                    f"HttpOnly; SameSite=Lax{secure_attr}"
                 )
                 self._json({"ok": True}, extra={"Set-Cookie": cookie})
             else:
+                _login_note(self.client_address[0], ok=False)
                 self._json({"ok": False, "error": "账号或密码不正确"}, 401)
+            return
+        if path == "/api/meta/backfill":
+            if not self._authorized():
+                self._drain()
+                self._json({"ok": False, "error": "unauthorized"}, 401)
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(min(length, 4096)) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                payload = {}
+            try:
+                limit = int(payload.get("limit") or 50)
+            except (TypeError, ValueError):
+                limit = 50
+            self._json(backfill_meta(limit=limit))
             return
         if path == "/api/download":
             if not self._authorized():
@@ -3724,7 +4023,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "code": code, "error": f"{code} 正在下载，等它跑完再提交", "duplicate": "active"}, 409)
                     return
                 if key in archived_codes():
-                    self._json({"ok": False, "code": code, "error": f"{code} 已经归档过了，勾掉「去重」可强制重下", "duplicate": "archived"}, 409)
+                    self._json({"ok": False, "code": code, "error": f"{code} 已经归档过了，无需重复下载", "duplicate": "archived"}, 409)
                     return
             preview = None
             for src in sources:
@@ -3742,7 +4041,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "code": code, "error": f"{code} 正在下载，等它跑完再提交", "duplicate": "active"}, 409)
                     return
                 if key in archived_codes():
-                    self._json({"ok": False, "code": code, "error": f"{code} 已经归档过了，勾掉「去重」可强制重下", "duplicate": "archived"}, 409)
+                    self._json({"ok": False, "code": code, "error": f"{code} 已经归档过了，无需重复下载", "duplicate": "archived"}, 409)
                     return
             ids = [start_job(src, code, preview if len(sources) == 1 else None) for src in sources]
             if not any(ids):
@@ -4212,7 +4511,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain; charset=utf-8")
 
     def do_HEAD(self) -> None:  # noqa: N802 (标准库命名)
-        self.do_GET()
+        # HEAD 走 GET 的路径，但不带响应体。用一个标记让 _send 只回头。
+        self._head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_only = False
 
     def do_GET(self) -> None:  # noqa: N802 (标准库命名)
         # 健康检查不要求认证，否则容器 healthcheck 永远 401
@@ -4330,9 +4634,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(backfill_infohash())
             return
         if path == "/api/meta/backfill":
-            # 给老归档补元数据：会联网抓，所以显式触发而不是渲染时自动跑
-            limit = int((parse_qs(parts.query).get("limit", ["50"]) or ["50"])[0] or 50)
-            self._json(backfill_meta(limit=limit))
+            # 给老归档补元数据：会联网抓，所以显式触发而不是渲染时自动跑。
+            # 这是有副作用的写操作 —— 必须鉴权，且只能 POST 触发（GET 无副作用；
+            # 否则任何页面/预取都能替用户触发一堆联网刮削，属 CSRF）。
+            if not self._authorized():
+                self._drain()
+                self._json({"ok": False, "error": "unauthorized"}, 401)
+                return
+            self._json({"ok": False, "error": "method not allowed, use POST"}, 405)
             return
         if path == "/api/cleanup/preview":
             self._json({"ok": True, **build_cleanup_plan(dry_run=True)})
@@ -4355,7 +4664,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(image_cache_view())
             return
         if path == "/api/jobs":
-            self._json({"jobs": jobs_snapshot()})
+            q = parse_qs(parts.query)
+            try:
+                limit = int((q.get("limit") or ["20"])[0])
+            except (TypeError, ValueError):
+                limit = 20
+            self._json({"jobs": jobs_snapshot(limit), "summary": jobs_summary()})
             return
         if path == "/api/magnet/preview":
             self._json(magnet_preview((parse_qs(parts.query).get("magnet") or [""])[0]))
@@ -4385,9 +4699,15 @@ class Handler(BaseHTTPRequestHandler):
         / 200 全量），Content-Range、Content-Length、Accept-Ranges 原样带回去。
         """
         url = (query.get("u") or [""])[0].strip()
-        host = (urlsplit(url).hostname or "").lower()
-        # 白名单只放云盘直链的宿主机地址；代理永远不做任意 URL 转发
-        if not url or host not in VIDEO_HOSTS:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        # 白名单只放云盘直链的宿主机地址；再校验 scheme 与 userinfo，
+        # 防止 http://host.docker.internal@evil.com 绕成任意外连（SSRF）：
+        # urlsplit 会把 userinfo 前的部分当用户名、hostname 取到 evil.com，
+        # 但 scheme 必须是 http/https，且不允许内嵌账号密码。
+        if (not url or host not in VIDEO_HOSTS
+                or parts.scheme.lower() not in VIDEO_SCHEMES
+                or parts.username is not None or parts.password is not None):
             self._send(400, b"bad proxy url", "text/plain; charset=utf-8")
             return
         # 浏览器带来的 Range 头要原样转给上游
@@ -4446,10 +4766,14 @@ class Handler(BaseHTTPRequestHandler):
         不缓存就是一半「无封面」、还每张白等 8 秒。缓存后一张图只需成功一次。
         """
         url = (query.get("u") or [""])[0].strip()
-        host = (urlsplit(url).hostname or "").lower()
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
         # 白名单只放已知图床（javbus / jdbstatic / dmm / whatslink），别的一律 400；
-        # 代理永远不做任意 URL 转发。
-        if not url or not any(host == h or host.endswith("." + h) for h in IMG_HOSTS):
+        # 代理永远不做任意 URL 转发。scheme 必须是 http/https，禁止内嵌 userinfo。
+        if (not url
+                or not any(host == h or host.endswith("." + h) for h in IMG_HOSTS)
+                or parts.scheme.lower() not in VIDEO_SCHEMES
+                or parts.username is not None or parts.password is not None):
             self._send(400, b"bad proxy url", "text/plain; charset=utf-8")
             return
         cached = imgcache.get(url)
@@ -4495,8 +4819,55 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), fmt % args)
 
 
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """限制并发线程总数，防止慢连接/恶意请求把线程表打满。
+
+    ThreadingHTTPServer 每来一个连接就起一个线程，且默认 daemon_threads=False
+    （进程退出时还会 join 所有线程）。这里：daemon_threads=True（随主进程退出，
+    不阻塞 docker stop），并用一个信号量卡住在处理线程数 —— 超限的连接先占住
+    信号量才能开始读请求，配合 Handler.timeout=60 的空闲超时，杜绝线程耗尽。
+    """
+
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, *args, max_workers: int = 64, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(max(4, max_workers))
+
+    def process_request(self, request, client_address):
+        # 拿到槽位才交给父类起线程处理；拿不到就阻塞在这里（accept 出来的
+        # 连接排队等），不会无限堆线程。
+        self._slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            try:
+                self._slots.release()
+            except ValueError:
+                pass
+
+
 def serve(host: str = BIND, port: int = PORT) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    # 认证是安全边界：只要监听地址不是回环，就必须配 WEB_AUTH。否则一旦
+    # 误把 WEB_BIND 改成 0.0.0.0，写接口会直接暴露给同网段所有设备。
+    if not AUTH and str(host).strip() not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(
+            f"WEB_BIND={host} 需要设置 WEB_AUTH（用户名:密码）；"
+            "只在本机访问请保持 WEB_BIND=127.0.0.1"
+        )
+    try:
+        max_workers = int(os.getenv("WEB_MAX_WORKERS", "64"))
+    except (TypeError, ValueError):
+        max_workers = 64
+    httpd = _BoundedThreadingHTTPServer((host, port), Handler, max_workers=max_workers)
     log.info("展示页 http://%s:%s  state=%s auth=%s", host, httpd.server_address[1], STATE, bool(AUTH))
     return httpd
 
@@ -5183,10 +5554,29 @@ def notify_long_pending(days: float = 14.0, now: float | None = None) -> list[di
 def backup_now(target: str = "") -> dict:
     """导出任务库（含订阅与待办）快照。默认写到 /data/backup-<时间>.db。
 
-    只导数据库：凭据都在环境变量里，不在库里，所以备份包天然不含 token。
+    只导数据库。注意：订阅与待办的 state 表里**可能**存有平台 token
+    （凭据也可能被写进 state/settings），所以备份包并非「天然不含 token」，
+    请按敏感文件对待、妥善保管。
+
+    安全：target 由接口传入，可能被塞任意绝对路径或 ../ 穿越。
+    这里只放行落在备份根目录（JOBS_DB 所在目录）之内的 .db 文件，
+    其余一律拒绝，避免把库快照写到系统任意位置。
     """
-    target = target or str(Path(os.getenv("JOBS_DB", "/data/jobs.db")).parent
-                           / f"backup-{time.strftime('%Y%m%d-%H%M%S')}.db")
+    base_dir = Path(os.getenv("JOBS_DB", "/data/jobs.db")).resolve().parent
+    if target:
+        want = Path(target)
+        # 相对路径按备份根目录解析；绝对路径原样解析
+        resolved = (want if want.is_absolute() else base_dir / want).resolve()
+        try:
+            resolved.relative_to(base_dir)
+        except ValueError:
+            return {"ok": False, "error": "备份路径必须位于数据目录内"}
+        if resolved.suffix.lower() != ".db":
+            return {"ok": False, "error": "备份文件必须以 .db 结尾"}
+        out = resolved
+    else:
+        out = base_dir / f"backup-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    target = str(out)
     try:
         _store().backup(target)
     except Exception as exc:
@@ -5614,11 +6004,46 @@ def _cover_urls() -> list[str]:
     return out
 
 
+def _sweep_faststart_dirs() -> None:
+    """启动时清扫上次崩溃残留的 faststart 临时目录（P1-11）。
+
+    _faststart_worker 的 finally 会删自己的 work 目录，但进程被 kill / OOM /
+    断电时 finally 根本没机会跑 —— STATE_DIR/faststart/<job_id>/ 下的 .part
+    原片（可达数 GB）与转码产物会永久残留，多次崩溃后本地盘被写满。启动时
+    把上次遗留的一律清掉（此刻没有 faststart 在跑，全是孤儿）。
+    """
+    root = Path(STATE_DIR) / "faststart"
+    if not root.is_dir():
+        return
+    n = 0
+    try:
+        for d in root.iterdir():
+            try:
+                if d.is_dir():
+                    for f in d.iterdir():
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+                    d.rmdir()
+                else:
+                    d.unlink()
+                n += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    if n:
+        log.info("清理了 %d 个 last-crash 残留的 faststart 临时目录", n)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logbuf.install()
     coverstore.start_warmer(_cover_urls)
     httpd = serve()
+    # 启动清扫：上次崩溃残留的 faststart 临时目录里的数 GB 中间件（P1-11）
+    _sweep_faststart_dirs()
     # 磁盘空间调度线程：排队任务要能被自动放行，不能只靠提交时那一次判断
     threading.Thread(target=_queue_loop, daemon=True, name="disk-queue").start()
     # 重启对账：上次没跑完的任务重新入队，不从头再下

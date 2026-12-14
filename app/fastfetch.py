@@ -35,6 +35,10 @@ class FetchError(RuntimeError):
     """下载失败（某段重试用尽，或服务端不支持 Range）。"""
 
 
+class FetchCancelled(FetchError):
+    """调用方主动取消 / 同批失败提前中止 —— 不再重试。"""
+
+
 def _supports_range(url: str, timeout: float) -> tuple[bool, int]:
     """问服务端：支不支持 Range？文件多大？
 
@@ -56,8 +60,14 @@ def _supports_range(url: str, timeout: float) -> tuple[bool, int]:
 
 
 def _download_range(url: str, start: int, length: int, dest: Path,
-                    timeout: float, retries: int) -> int:
-    """把 [start, start+length) 拉到 dest 的对应偏移。返回写入字节数。"""
+                    timeout: float, retries: int,
+                    stop: threading.Event | None = None,
+                    cancel_check=None) -> int:
+    """把 [start, start+length) 拉到 dest 的对应偏移。返回写入字节数。
+
+    `cancel_check` 每读一个 1MB 块调一次（返回 True 立即中止），`stop` 用于
+    同批其它分段失败后让本段尽快退出 —— 否则「停止」要等整段 16MB 拉完才生效。
+    """
     last = ""
     for attempt in range(1, retries + 1):
         try:
@@ -68,6 +78,10 @@ def _download_range(url: str, start: int, length: int, dest: Path,
                     raise FetchError(f"服务端不支持分段下载（HTTP {resp.status}）")
                 pos = start
                 while True:
+                    if cancel_check is not None and cancel_check():
+                        raise FetchCancelled("用户已停止下载")
+                    if stop is not None and stop.is_set():
+                        raise FetchCancelled("同批其它分段失败，提前中止")
                     blob = resp.read(1024 * 1024)
                     if not blob:
                         break
@@ -76,6 +90,8 @@ def _download_range(url: str, start: int, length: int, dest: Path,
                         fh.write(blob)
                     pos += len(blob)
                 return pos - start
+        except FetchCancelled:
+            raise
         except Exception as exc:                # noqa: BLE001 失败重试
             last = f"{type(exc).__name__}: {str(exc)[:120]}"
             if attempt < retries:
@@ -88,10 +104,11 @@ def _download_range(url: str, start: int, length: int, dest: Path,
 def fetch(url: str, dest: Path, *, concurrency: int = DEFAULT_CONCURRENCY,
           chunk: int = DEFAULT_CHUNK, timeout: float = DEFAULT_TIMEOUT,
           retries: int = DEFAULT_RETRIES,
-          progress=None) -> int:
+          progress=None, cancel_check=None) -> int:
     """把 url 拉到 dest（分块并发）。返回总字节数。
 
     progress(done_bytes, total_bytes) 会被周期性调用。
+    cancel_check() 返回 True 时在每个 1MB 块边界中止（比等整段 16MB 快得多）。
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +117,7 @@ def fetch(url: str, dest: Path, *, concurrency: int = DEFAULT_CONCURRENCY,
     if not ranged or not total:
         # 服务端不支持 Range → 退回单连接整片拉
         log.info("服务端不支持 Range，改用单连接下载")
-        return _fetch_whole(url, dest, timeout, progress)
+        return _fetch_whole(url, dest, timeout, progress, cancel_check=cancel_check)
 
     log.info("分块下载 %d 字节，%d 并发，每段 %d 字节",
              total, concurrency, chunk)
@@ -122,10 +139,11 @@ def fetch(url: str, dest: Path, *, concurrency: int = DEFAULT_CONCURRENCY,
     stop = threading.Event()
 
     def worker(start: int, length: int) -> None:
-        if stop.is_set():
+        if stop.is_set() or (cancel_check is not None and cancel_check()):
             return
         try:
-            got = _download_range(url, start, length, dest, timeout, retries)
+            got = _download_range(url, start, length, dest, timeout, retries,
+                                  stop=stop, cancel_check=cancel_check)
             with done_lock:
                 done[0] += got
                 if progress:
@@ -145,8 +163,9 @@ def fetch(url: str, dest: Path, *, concurrency: int = DEFAULT_CONCURRENCY,
         for t in batch:
             t.start()
         for t in batch:
-            t.join()
-        if errors:
+            # 分块检查后每段最多再读 1MB 就会退出；带超时的 join 只防万一
+            t.join(timeout=max(timeout, 1.0))
+        if errors or stop.is_set():
             break
 
     if errors:
@@ -157,13 +176,16 @@ def fetch(url: str, dest: Path, *, concurrency: int = DEFAULT_CONCURRENCY,
     return size
 
 
-def _fetch_whole(url: str, dest: Path, timeout: float, progress=None) -> int:
+def _fetch_whole(url: str, dest: Path, timeout: float, progress=None,
+                 cancel_check=None) -> int:
     """单连接整片拉（服务端不支持 Range 时的退路）。"""
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         total = int(resp.headers.get("Content-Length") or 0)
         got = 0
         with open(dest, "wb") as fh:
             while True:
+                if cancel_check is not None and cancel_check():
+                    raise FetchCancelled("用户已停止下载")
                 blob = resp.read(4 * 1024 * 1024)
                 if not blob:
                     break

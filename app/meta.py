@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -219,7 +220,7 @@ async def resolve_id(name: str, kind: str = "actor", client: httpx.AsyncClient |
     cli = client or httpx.AsyncClient(follow_redirects=True, timeout=timeout, headers={"User-Agent": UA},
                                       cookies=_COOKIES)
     try:
-        _throttle()
+        await _throttle()
         r = await cli.get(f"{BASE}/search", params={"q": name, "f": kind})
         if r.status_code != 200:
             log.warning("javdb 搜索 %s 返回 %s", name, r.status_code)
@@ -276,15 +277,23 @@ def _lookup_keys(code: str) -> list[str]:
     return keys
 
 
-def _throttle() -> None:
+async def _throttle() -> None:
+    """把两次外部请求隔开 MIN_INTERVAL 秒。
+
+    以前是「持锁 time.sleep」：一个刮削线程睡着时，其它线程全堵在锁上；
+    而它又在 bot 的 asyncio 事件循环里被 await 调用，批量归档时每部片子
+    直接把 Telegram 更新卡 1.5 秒。现在锁内只预占时间片，等待交给
+    asyncio.sleep，不阻塞事件循环。
+    """
     global _last_call
     if MIN_INTERVAL <= 0:
         return
     with _lock:
-        wait = MIN_INTERVAL - (time.monotonic() - _last_call)
-        if wait > 0:
-            time.sleep(wait)
-        _last_call = time.monotonic()
+        now = time.monotonic()
+        wait = MIN_INTERVAL - (now - _last_call)
+        _last_call = now + max(wait, 0.0)
+    if wait > 0:
+        await asyncio.sleep(wait)
 
 
 def _save(info: dict, code: str, path: str | None = None) -> None:
@@ -345,7 +354,7 @@ async def lookup(code: str, path: str | None = None, client: httpx.AsyncClient |
                 if len(keys) > 1:
                     log.info("javbus 没有 %s，改查 %s", key, "、".join(keys))
 
-        _throttle()
+        await _throttle()
         path_part = ""
         used_key = keys[0]
         for key in keys:
@@ -362,7 +371,7 @@ async def lookup(code: str, path: str | None = None, client: httpx.AsyncClient |
         if not path_part:
             return None
 
-        _throttle()
+        await _throttle()
         r2 = await cli.get(BASE + path_part, headers={"User-Agent": UA})
         if r2.status_code != 200:
             log.warning("javdb 详情 %s 返回 %s", path_part, r2.status_code)

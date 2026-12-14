@@ -173,3 +173,51 @@ def test_auto_refresh_alerts_on_failure(monkeypatch):
     with pytest.raises(xunleipan.PanError):
         xunleipan.auto_refresh()
     assert calls and "invalid_grant" in calls[0]
+
+
+def test_auto_refresh_is_serialized_under_concurrency(monkeypatch):
+    """并发续期只能有一个线程真正发请求。
+
+    refresh_token 是一次性的、续期即轮换：两个线程同时判定「该续了」并各自
+    发一次，第二个用的就是已被消费的旧值 → invalid_grant，用户只能重新授权。
+    `auto_refresh` 全程持锁并在锁内**重新**判断过期，第二个线程应直接 skipped。
+    """
+    import threading
+
+    xunleipan._REFRESH_FAILED_AT = 0.0   # 前面的失败用例可能留下了冷却时间
+    future = _jwt(int(time.time()) + 43200)
+    values = _env(monkeypatch, token=_jwt(int(time.time()) + 10), refresh="old-rt")
+    calls = []
+    barrier = threading.Barrier(3)
+
+    def fake_refresh(client=None):
+        calls.append(1)
+        time.sleep(0.2)                 # 放大竞态窗口：不加锁时两个线程都会进来
+        values["XLPAN_TOKEN"] = future
+        values["XLPAN_REFRESH_TOKEN"] = "new-rt"
+        return {"access_token": future, "refresh_token": "new-rt", "expires_in": 43200}
+
+    monkeypatch.setattr(xunleipan, "refresh_access_token", fake_refresh)
+
+    import app.web as web_mod
+    monkeypatch.setattr(web_mod, "set_settings",
+                        lambda u: values.update(u) or {"ok": True})
+    monkeypatch.setattr(web_mod, "get_setting",
+                        lambda k, d=None: values.get(k, d if d is not None else ""))
+
+    outs = []
+
+    def run():
+        barrier.wait()
+        outs.append(xunleipan.auto_refresh())
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    barrier.wait()
+    for t in threads:
+        t.join(10)
+
+    assert len(calls) == 1, "只允许一次真实续期，第二次必须重新判定为未临近过期"
+    assert sum(1 for o in outs if o.get("skipped") is False) == 1
+    assert sum(1 for o in outs if o.get("skipped") is True) == 1

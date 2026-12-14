@@ -50,9 +50,9 @@ def normalize(path: str) -> str:
 def frontend_calls(js: str) -> list[tuple[str, str]]:
     """[(方法, 路径)] —— api() 是 GET，post() 是 POST。"""
     calls: list[tuple[str, str]] = []
-    for m in re.finditer(r'(?<![.\w])post\(\s*"([^"]+)"', js):
+    for m in re.finditer(r'(?<![.\w])post\(\s*["`]([^"`]+)["`]', js):
         calls.append(("POST", m.group(1)))
-    for m in re.finditer(r'(?<![.\w])api\(\s*"([^"]+)"', js):
+    for m in re.finditer(r'(?<![.\w])api\(\s*["`]([^"`]+)["`]', js):
         calls.append(("GET", m.group(1)))
     return calls
 
@@ -98,3 +98,14 @@ def test_template_has_no_legacy_leftovers(js):
     """旧版残留的接口早改过名，抄过来就会 404。"""
     for gone in ("subsApi(", "metaApi(", "normApi("):
         assert gone not in js, f"模板里还有旧版调用 {gone}"
+
+
+def test_queue_summary_is_exposed_to_template(js):
+    """模板里读了 jobSummary.by_stage，setup 返回对象必须把它 expose 出来。
+
+    漏 expose 时 Vue 3 生产构建只打一句空对象 console.error，整页渲染成 <!---->；
+    pytest 全绿、node --check 也过，只有切到队列页才会白屏。
+    """
+    start = js.rindex("    return {")
+    ret = js[start:js.index("    };", start)]
+    assert "jobSummary" in ret, "setup() 没有把 jobSummary 暴露给模板"

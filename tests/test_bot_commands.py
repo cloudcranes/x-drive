@@ -281,3 +281,53 @@ def test_sync_commands_failure_does_not_raise(tmp_path, monkeypatch):
     app = SimpleNamespace(bot=FakeBot())
     asyncio.run(main.sync_commands(app))   # 不抛就算过
 
+
+
+def test_delete_finds_record_by_suffix_form(tmp_path, monkeypatch):
+    """/del MIMK-267ch 要能命中归档时以 MIMK-267 落下的记录。
+
+    旧实现用 normalize（只大写）算 key，`MIMK-267ch` → `MIMK-267CH`，
+    与归档键 `MIMK-267` 对不上，用户看到「未找到记录」。
+    """
+    cfg = cfg_for(tmp_path)
+    sent = []
+
+    async def reply_text(text, **kw):
+        sent.append(text)
+        return SimpleNamespace()
+
+    msg = SimpleNamespace(reply_text=reply_text, chat_id=7, text="")
+    update = SimpleNamespace(effective_message=msg, effective_user=SimpleNamespace(id=1))
+    ctx = SimpleNamespace(args=["MIMK-267ch"], application=SimpleNamespace(bot_data={
+        "cfg": cfg,
+        "state": {"MIMK-267": {"path": "cd2:/归档/MIMK-267", "backend": "cd2"}},
+        "http": object(), "pending": {}}))
+
+    asyncio.run(main.on_delete(update, ctx))
+    assert sent, "应该有回话"
+    assert "将删除 MIMK-267" in sent[0], sent[0]
+
+
+def test_message_unauthorized_reply_does_not_leak_id(tmp_path):
+    """未授权回执不能带 user id / 配置项名（对陌生人等于暴露 bot 与运维细节）。"""
+    import datetime
+
+    cfg = cfg_for(tmp_path)
+    sent = []
+
+    async def reply_text(text, **kw):
+        sent.append(text)
+        return SimpleNamespace()
+
+    msg = SimpleNamespace(reply_text=reply_text, chat_id=7, text="hello",
+                          caption=None, message_id=1,
+                          date=datetime.datetime.now())
+    update = SimpleNamespace(effective_message=msg,
+                             effective_user=SimpleNamespace(id=987654321))
+    ctx = SimpleNamespace(args=[], application=SimpleNamespace(bot_data={
+        "cfg": cfg, "state": {}, "http": object(), "pending": {}}))
+
+    asyncio.run(main.on_message(update, ctx))
+    assert sent == ["⛔ 未授权。"], sent
+    assert "987654321" not in sent[0]
+    assert "ALLOWED_USER_IDS" not in sent[0]

@@ -54,3 +54,19 @@ def test_canonical_still_rejects_codec_suffixes():
     assert codes.canonical("MIMK-267H264") == ""
     # 连字符写法不受影响：U 跟在连字符后面仍然是多语种版标记
     assert codes.canonical("MIMK-285-U") == "MIMK-285"
+
+
+def test_detect_and_key_agree_on_letter_suffix():
+    """去重/归档/删除必须拿到同一个 key。
+
+    以前 detect 认不出 `MIMK-267ch`（返回 None）→ 去重失效重复下载；
+    canonical 给出 `MIMK-267`（归档键）；normalize 只会大写得到
+    `MIMK-267CH`（/del 查不到）。三者现在统一到 `codes.key`。
+    """
+    from app import codes
+    assert codes.detect("MIMK-267ch") == "MIMK-267"
+    assert codes.canonical("MIMK-267ch") == "MIMK-267"
+    assert codes.key("MIMK-267ch") == "MIMK-267"
+    # 认不出的串原样大写，不做二次破坏（保证旧记录还能按原名查回）
+    assert codes.key("ABC-123C") == "ABC-123C"
+    assert codes.key("unclassified-20261022-010203") == "UNCLASSIFIED-20261022-010203"

@@ -107,27 +107,20 @@ def test_probe_web_not_ok_payload_is_false(monkeypatch):
     assert "网页报告异常" in why
 
 
-# ─────────────────────────────────────────── 健康检查要两半都在
+# ─────────────────────────────────────────── 健康检查只看网页与 bot 线程状态
 
-def test_health_requires_both_halves(monkeypatch, capsys):
-    async def bot_ok(cfg):
-        print("自检 通过")
-        return True
-
-    monkeypatch.setattr(allinone.botmain, "self_check", bot_ok)
-
+def test_health_is_web_only_and_reports_bot_thread(monkeypatch, capsys):
     _patch_opener(monkeypatch, lambda url, timeout: _Resp({"ok": True}))
     assert allinone.asyncio.run(allinone._health(object())) is True
 
-    # bot 侧挂了，网页再好也不能算健康
-    async def bot_bad(cfg):
-        return False
-
-    monkeypatch.setattr(allinone.botmain, "self_check", bot_bad)
+    # bot 线程在进程内退出：/api/health 的 bot 字段会体现，健康检查判红
+    _patch_opener(monkeypatch, lambda url, timeout: _Resp(
+        {"ok": True, "bot": {"ok": False, "detail": "RuntimeError: telegram down"}}))
     assert allinone.asyncio.run(allinone._health(object())) is False
 
-    # 反过来：网页挂了，bot 自检通过也不算
-    monkeypatch.setattr(allinone.botmain, "self_check", bot_ok)
+    # 外部 Telegram / 云添加抖动不再影响容器健康，只看网页是否活着
+    _patch_opener(monkeypatch, lambda url, timeout: _Resp({"ok": True, "bot": {"ok": True}}))
+    assert allinone.asyncio.run(allinone._health(object())) is True
 
     def boom(url, timeout):
         raise urllib.error.URLError("refused")
@@ -197,6 +190,11 @@ def test_main_starts_web_before_bot(monkeypatch):
     monkeypatch.setattr(allinone.botmain, "main",
                         lambda: order.append("bot"))
 
+    class _Ev:
+        def wait(self):
+            pass
+
+    monkeypatch.setattr(allinone.threading, "Event", lambda: _Ev())
     allinone.main()
     assert order == ["web", "bot"]
 
@@ -300,3 +298,46 @@ def test_compose_override_targets_the_single_service():
              and ln.rstrip().endswith(":")]
     assert names == ["web"], names
     assert "--health" in text
+
+def test_main_keeps_web_alive_when_bot_crashes(monkeypatch):
+    """Telegram 不可达只应停 bot，网页必须继续服务。"""
+    waited = []
+
+    monkeypatch.setattr(allinone.sys, "argv", ["app.allinone"])
+    monkeypatch.setattr(allinone, "_start_web_thread", lambda: object())
+
+    def boom():
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(allinone.botmain, "main", boom)
+
+    class _Ev:
+        def wait(self):
+            waited.append(True)
+
+    monkeypatch.setattr(allinone.threading, "Event", lambda: _Ev())
+
+    allinone.main()
+    assert waited == [True]
+
+
+def test_main_keeps_web_alive_when_bot_exits_by_systemexit(monkeypatch):
+    """缺 token/空白名单的 sys.exit 也必须只停 bot，不能让网页一起消失。"""
+    waited = []
+    monkeypatch.setattr(allinone.sys, "argv", ["app.allinone"])
+    monkeypatch.setattr(allinone, "_start_web_thread", lambda: object())
+
+    def boom():
+        raise SystemExit("缺少 TELEGRAM_BOT_TOKEN")
+
+    monkeypatch.setattr(allinone.botmain, "main", boom)
+
+    class _Ev:
+        def wait(self):
+            waited.append(True)
+
+    monkeypatch.setattr(allinone.threading, "Event", lambda: _Ev())
+    allinone.main()
+    assert waited == [True]
+    assert allinone.webmod.BOT_STATE["ok"] is False
+    assert "SystemExit" in allinone.webmod.BOT_STATE["detail"]

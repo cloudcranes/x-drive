@@ -73,17 +73,24 @@ def _probe_web(timeout: float = WEB_PROBE_TIMEOUT) -> tuple[bool, str]:
         return False, f"网页不可达（{url}）：{type(exc).__name__}: {exc}"
     if not data.get("ok"):
         return False, f"网页报告异常：{data}"
+    bot = data.get("bot")
+    if isinstance(bot, dict) and bot.get("ok") is False:
+        return False, f"bot 已退出：{bot.get('detail', '')}"
     return True, (f"网页 OK（待办 {data.get('pending', 0)}，"
                   f"归档 {data.get('tasks', 0)}，文件 {data.get('files', 0)}）")
 
 
 async def _health(cfg: botmain.Config) -> bool:
-    """容器健康检查：两半都得在。bot 自检沿用原来的三行结论，不改判据。"""
-    bot_ok = await botmain.self_check(cfg)
+    """容器健康检查：只判网页与 bot 线程状态。
+
+    不再在这里调 Telegram / 云添加 / CloudDrive2：这些外部依赖抖动时网页
+    仍可用，healthcheck 不应把整个容器标红（会导致编排层误重启/误告警）。
+    bot 线程若在进程内退出，会在 /api/health 的 bot 字段体现。
+    """
     web_ok, why = _probe_web()
     print(f"网页: {why}")
-    print("容器健康检查", "通过" if bot_ok and web_ok else "未通过")
-    return bot_ok and web_ok
+    print("容器健康检查", "通过" if web_ok else "未通过")
+    return web_ok
 
 
 def _run_web() -> None:
@@ -123,9 +130,22 @@ def main() -> None:
         sys.exit(0 if asyncio.run(probe(cfg)) else 1)
 
     # 先起网页再起 bot：bot 的 run_polling 会一直占着主线程不返回。
+    webmod.BOT_STATE = {"ok": True, "detail": "running"}
     _start_web_thread()
     log.info("单容器启动：网页线程 web-main + 主线程 bot 长轮询")
-    botmain.main()
+    try:
+        botmain.main()
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 Telegram 不可达不该连坐网页
+        webmod.BOT_STATE = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"[:300]}
+        log.exception("bot 长轮询异常退出；网页继续运行，恢复网络后重启容器即可重试 bot")
+        # 主线程不能退出：daemon 的 web 线程会随进程一起消失。停在这里等 docker stop。
+        threading.Event().wait()
+    else:
+        # run_polling 正常返回通常意味着收到 SIGTERM/收到 stop；不要在这里
+        # 再次 Event.wait()，否则 docker stop 会被拖到 SIGKILL。让主线程退出，
+        # docker 的 restart policy 决定是否恢复。
+        webmod.BOT_STATE = {"ok": False, "detail": "bot 长轮询已退出"}
+        log.warning("bot 长轮询正常退出；网页线程随进程结束")
 
 
 if __name__ == "__main__":

@@ -154,7 +154,7 @@ def organize_landed(landed, backend, my_inbox: str, dest: str, code: str,
         try:
             # 归档目录统一用纯番号（TCHB-029），不掺日期/标题；调用方传进来的
             # 可能是旧归档键或带后缀的目录名，先 canonical 再用。
-            folder_code = codes.canonical(code) or (code or "").strip()
+            folder_code = codes.key(code)
             plan = cloudorganize.plan(source, item.files, folder_code=folder_code)
             moved = cloudorganize.apply(backend, my_inbox, plan, folder_code or plan.target,
                                         dst_root=dest)

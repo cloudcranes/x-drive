@@ -46,9 +46,10 @@ _ID_RE = {
 }
 
 # 详情页的磁力条目：<div class="item" data-size="5545" data-files="5" data-date="...">
-_MAGNET_ITEM_RE = re.compile(
-    r'<div class="item[^"]*"[^>]*data-size="(\d+)"[^>]*data-files="(\d+)"[^>]*>(.*?)</div>\s*</div>',
-    re.S)
+# 只按「每个 item 块的起点」切分，属性各自单独取 —— 站方调换属性顺序、
+# 多塞一个 data-xxx、或换行方式变化都不该让整页磁力解析不出来。
+_MAGNET_BLOCK_RE = re.compile(r'<div class="item[^"]*"[^>]*>', re.S)
+_MAGNET_ATTR_RE = re.compile(r'data-(size|files)="([^"]*)"')
 _MAGNET_HREF_RE = re.compile(r'href="(magnet:\?[^"]+)"')
 _TAG_RE = re.compile(r'<span class="tag[^"]*">([^<]+)</span>')
 
@@ -126,11 +127,22 @@ def parse_items(html: str) -> list[dict]:
 def parse_magnets(html: str) -> list[dict]:
     """详情页的磁力列表：链接、体积(MB)、文件数、标签。"""
     out = []
-    for m in _MAGNET_ITEM_RE.finditer(html):
-        size_mb, files, body = int(m.group(1)), int(m.group(2)), m.group(3)
+    starts = [m.start() for m in _MAGNET_BLOCK_RE.finditer(html)]
+    starts.append(len(html))
+    for i in range(len(starts) - 1):
+        body = html[starts[i]:starts[i + 1]]
         href = _MAGNET_HREF_RE.search(body)
         if not href:
             continue
+        attrs = dict(_MAGNET_ATTR_RE.findall(body[:2000]))
+        try:
+            size_mb = int(attrs.get("size") or 0)
+        except (TypeError, ValueError):
+            size_mb = 0
+        try:
+            files = int(attrs.get("files") or 0)
+        except (TypeError, ValueError):
+            files = 0
         # href 里的 & 被转义成 &amp;，还原成能直接交给迅雷的形式
         link = href.group(1).replace("&amp;", "&")
         tags = [t.strip() for t in _TAG_RE.findall(body)]
@@ -187,6 +199,18 @@ def save_subs(path: str, data: dict) -> None:
     core.save_state(path, data)
 
 
+def _num(value, cast, default=0):
+    """把配置里的数字安全转成 int/float；坏值退回默认，不抛异常。
+
+    订阅是用户手填 JSON / 表单，`min_seeders: "3部"` 这种脏值不该让整轮
+    轮询（含后面所有订阅）直接崩掉。
+    """
+    try:
+        return cast(value if value not in (None, "") else default)
+    except (TypeError, ValueError):
+        return cast(default)
+
+
 def sub_filters(sub: dict | None) -> dict:
     """提取标准化订阅筛选条件。"""
     sub = sub or {}
@@ -197,9 +221,9 @@ def sub_filters(sub: dict | None) -> dict:
         "full_series": bool(f.get("full_series", sub.get("full_series", False))),
         "require_subtitle": bool(f.get("require_subtitle", sub.get("require_subtitle", False))),
         "require_hd": bool(f.get("require_hd", sub.get("require_hd", False))),
-        "min_seeders": max(0, int(f.get("min_seeders", sub.get("min_seeders", 0)) or 0)),
-        "min_size_gb": max(0.0, float(f.get("min_size_gb", sub.get("min_size_gb", 0)) or 0)),
-        "max_size_gb": max(0.0, float(sub.get("max_size_gb") or f.get("max_size_gb") or 0)),
+        "min_seeders": max(0, _num(f.get("min_seeders", sub.get("min_seeders", 0)), int)),
+        "min_size_gb": max(0.0, _num(f.get("min_size_gb", sub.get("min_size_gb", 0)), float)),
+        "max_size_gb": max(0.0, _num(sub.get("max_size_gb") or f.get("max_size_gb") or 0, float)),
         "include_keywords": ",".join(inc),
         "exclude_keywords": ",".join(exc),
     }
@@ -233,8 +257,8 @@ def new_sub(sub_id: str, name: str, cursor: str, max_per_run: int = 1,
         "kind": kind if kind in _PATH_PREFIX else "actor",
         "cursor": cursor,
         "enabled": True,
-        "max_per_run": max(1, int(max_per_run)),
-        "max_size_gb": max(0.0, float(max_size_gb)),
+        "max_per_run": max(1, _num(max_per_run, int, 1)),
+        "max_size_gb": max(0.0, _num(max_size_gb, float)),
         "filters": clean_filters,
         "added_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "last_run": "",
@@ -252,7 +276,9 @@ def candidates(items: list[dict], cursor: str, known_codes: set[str]) -> list[di
     for it in items:
         if not it.get("has_magnet"):
             continue
-        if cursor and it["date"] <= cursor:
+        if cursor and it["date"] < cursor:
+            # 与 javbus 发现路径一致：游标当天不算「旧的」，重叠部分交给
+            # known/待办去重，否则订阅当天发布的片子永远进不来
             continue
         if it["code"].upper() in known_codes:
             continue
@@ -291,8 +317,24 @@ def _prefix_cache_get(sub_id: str, page: int) -> list[dict] | None:
     return data
 
 
+PREFIX_CACHE_MAX = 256
+
+
 def _prefix_cache_put(sub_id: str, page: int, data: list[dict]) -> None:
-    _PREFIX_CACHE[((sub_id or "").upper(), int(page))] = (time.time(), data)
+    """写入前缀缓存；容量有上限，满了先清过期、再按最旧时间淘汰。
+
+    没有上限时，用户建几十个前缀订阅、每个翻几十页，缓存会一直长。
+    """
+    key = ((sub_id or "").upper(), int(page))
+    now = time.time()
+    if key not in _PREFIX_CACHE and len(_PREFIX_CACHE) >= PREFIX_CACHE_MAX:
+        for old_key, (ts, _) in list(_PREFIX_CACHE.items()):
+            if now - ts > PREFIX_CACHE_TTL:
+                _PREFIX_CACHE.pop(old_key, None)
+        while len(_PREFIX_CACHE) >= PREFIX_CACHE_MAX:
+            oldest = min(_PREFIX_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _PREFIX_CACHE.pop(oldest, None)
+    _PREFIX_CACHE[key] = (now, data)
 
 
 def clear_prefix_cache() -> None:
@@ -571,7 +613,12 @@ async def check_javbus(sub_id: str, cursor: str, max_per_run: int = 1,
             continue
         item.update({"date": it["date"], "title": it.get("title") or ""})
         result["new"].append(item)
-    result["cursor"] = out["cursor"]
+    # 游标只推进到本轮「真正动过」的条目（最多 max_per_run 条），
+    # 不能直接吃 discover 的页级游标 —— 没待办或只处理 1/5 时会把剩下的
+    # 那几部永久跳过（旧实现的漏订 bug）。
+    processed = todo[:max(1, int(max_per_run))]
+    dates = [it["date"] for it in processed if it.get("date")]
+    result["cursor"] = max(dates) if dates else cursor
     return result
 
 

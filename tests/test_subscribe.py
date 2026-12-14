@@ -875,3 +875,52 @@ def test_backlog_pick_marks_archived_as_done(tmp_path, monkeypatch):
     out = web.backlog_pick("AAA-9", magnet="magnet:?xt=urn:btih:" + "e" * 40)
     assert out["ok"] is True and out["started"] is False
     assert web.backlog_load()["javbus:actor:w5a"]["AAA-9"]["state"] == bl.DONE
+
+
+def test_sub_filters_tolerates_dirty_numbers():
+    """订阅配置是用户手填的：`min_seeders: "3部"` 这类脏值不能抛异常。
+
+    以前 int()/float() 裸转，ValueError 冒到 run_subscriptions 循环体顶部，
+    一条坏配置会让本轮后面所有订阅全部不跑。
+    """
+    from app import subscribe
+    f = subscribe.sub_filters({
+        "filters": {"min_seeders": "3部", "min_size_gb": "x", "max_size_gb": None},
+        "max_size_gb": "2.5",
+    })
+    assert f["min_seeders"] == 0
+    assert f["min_size_gb"] == 0.0
+    assert f["max_size_gb"] == 2.5
+
+    # 正常值仍然生效
+    f2 = subscribe.sub_filters({"filters": {"min_seeders": "5", "min_size_gb": 1.5},
+                                "max_size_gb": 8})
+    assert (f2["min_seeders"], f2["min_size_gb"], f2["max_size_gb"]) == (5, 1.5, 8.0)
+
+
+def test_candidates_include_items_on_cursor_day():
+    """游标当天不算旧片：否则订阅当天发布的片子永远进不来。"""
+    items = [{"code": "A-1", "date": "2026-03-01", "has_magnet": True}]
+    assert [i["code"] for i in subscribe.candidates(items, "2026-03-01", set())] == ["A-1"]
+
+
+def test_parse_magnets_tolerates_attribute_order():
+    """站方调换 data-* 属性顺序时，磁力条目仍要解析出来。"""
+    html = ('<div class="item odd" data-files="3" data-rank="1" data-size="1234">'
+            '<div class="magnet-name"><a href="magnet:?xt=urn:btih:abc&amp;dn=x">x</a>'
+            '<span class="tag is-primary">高清</span></div></div>')
+    mags = subscribe.parse_magnets(html)
+    assert len(mags) == 1
+    assert mags[0]["size_mb"] == 1234 and mags[0]["files"] == 3
+    assert mags[0]["magnet"] == "magnet:?xt=urn:btih:abc&dn=x"
+
+
+def test_prefix_cache_is_bounded(monkeypatch):
+    """前缀缓存不能无限长；超过上限按最旧淘汰。"""
+    monkeypatch.setattr(subscribe, "PREFIX_CACHE_MAX", 3)
+    subscribe.clear_prefix_cache()
+    for i in range(6):
+        subscribe._prefix_cache_put(f"p{i}", 1, [{"code": str(i)}])
+    assert len(subscribe._PREFIX_CACHE) == 3
+    assert len(subscribe._prefix_cache_get("p5", 1)) == 1
+    subscribe.clear_prefix_cache()

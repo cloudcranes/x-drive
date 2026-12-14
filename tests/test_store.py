@@ -224,3 +224,13 @@ def test_defer_requires_a_wake_up_time(tmp_path):
         with pytest.raises(ValueError):
             s.defer("d1", bad)
     assert s.get("d1")["stage"] == "queued", "报错不该改动任务状态"
+
+
+def test_counts_groups_all_jobs_by_stage(tmp_path):
+    s = store.Store(str(tmp_path / "jobs.db"))
+    s.start("a", "SSIS-1", "magnet:a")
+    s.start("b", "SSIS-2", "magnet:b")
+    s.start("c", "SSIS-3", "magnet:c")
+    s.update("a", stage="done")
+    s.update("b", stage="done")
+    assert s.counts() == {"done": 2, "queued": 1}

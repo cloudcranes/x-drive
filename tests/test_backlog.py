@@ -53,6 +53,18 @@ def test_pending_items_survive_prune():
     assert "D-1" in data["s"], "pending 不能删"
     assert "D-2" not in data["s"], "已结束的老记录可以清"
 
+def test_queued_items_survive_prune():
+    """QUEUED（正在飞、记着 job_id）绝不能被 prune 删：删了该番号永久漏订（P1-16）。"""
+    data = {}
+    backlog.remember(data, "s", [item("Q-1", "2019-01-01")], "2026-01-01")
+    backlog.mark(data, "s", "Q-1", backlog.QUEUED, job_id="j123")
+    # 模拟长期排队：next_at 停留在很久以前
+    data["s"]["Q-1"]["next_at"] = 0
+    removed = backlog.prune(data, days=1, keep=0)
+    assert "Q-1" in data["s"], "QUEUED 条目不能删（会漏订）"
+    assert data["s"]["Q-1"].get("job_id") == "j123", "job_id 要留着供失败回滚"
+
+
 def test_missing_magnet_auto_skips_after_three_tries():
     """连续 3 次查不到磁力 → 自动忽略，不再占名额。"""
     data = {}

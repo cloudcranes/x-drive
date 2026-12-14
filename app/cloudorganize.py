@@ -424,9 +424,12 @@ def _is_already_archived(backend, dst: str, new_name: str, old_name: str,
         return False
     want = int(plan_obj.sizes.get(old_name) or 0)
     have = int(entries.get(new_name) or 0)
-    if want and have and want != have:
-        return False                            # 同名不同内容 = 换版，不是重复
-    return True
+    # 只有「两边大小都已知且相等」才算重复。任一为 0（大小未知/空文件）时
+    # 无法证明内容一致 —— 此时若判重复会静默丢掉新文件，宁可返回 False 让流程
+    # 停下来报错，也不悄悄丢数据。
+    if want <= 0 or have <= 0:
+        return False
+    return want == have
 
 
 def cleanup_source(backend, src_root: str, plan_obj: Plan, dst_root: str = "") -> str:

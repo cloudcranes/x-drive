@@ -30,11 +30,10 @@ services:
     ports:
       - "${WEB_PORT:-8080}:8080"
     healthcheck:
-      # 两半都要在：bot 侧自检（Telegram + 云添加 + CloudDrive2）加上网页
-      # /api/health。自检本身 CD2 慢的时候能到 30s 上下，所以超时给到 120s，
-      # 避免正常运行时被反复判成 unhealthy。
+      # 只判网页 /api/health + bot 线程状态（bot 线程异常会写入 bot 字段）；
+      # 不再调 Telegram / 云添加 / CloudDrive2，避免外部依赖抖动把容器误判为 unhealthy。
       test: ["CMD", "python", "-m", "app.allinone", "--health"]
-      interval: 180s
-      timeout: 120s
+      interval: 60s
+      timeout: 30s
       retries: 3
-      start_period: 90s
+      start_period: 30s

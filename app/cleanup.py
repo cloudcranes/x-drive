@@ -106,9 +106,15 @@ def plan_cleanup(
             for item in sorted(candidates, key=lambda x: x["_ts"]):
                 if total <= max_bytes:
                     break
+                size = int(item.get("size") or 0)
+                # size 未知/为 0 的归档不参与「按容量淘汰」：既证明不了它是占用
+                # 大头，删掉后 total 也不会下降 —— 若照旧计入循环，会一路把所有
+                # 后续候选全部删光（这就是「删过头」的根因）。保留它，继续看下一个。
+                if size <= 0:
+                    continue
                 delete.append(item)
-                total -= int(item.get("size") or 0)
-            # 极端情况：删光候选仍超标，也只能删到这儿（不动 keep_recent）
+                total -= size
+            # 极端情况：删光可量化候选仍超标，也只能删到这儿（不动 keep_recent）
     elif older_than_days:
         delete = list(candidates)          # 只按时间门槛清
 

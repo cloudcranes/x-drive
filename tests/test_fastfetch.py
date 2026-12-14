@@ -133,3 +133,46 @@ def test_fetch_raises_when_a_chunk_exhausts_retries(tmp_path):
         fastfetch.fetch(url, dest, concurrency=2, chunk=1024 * 1024, retries=2)
     assert state["served"] >= 2, "应该重试过"
     httpd.shutdown()
+
+
+def test_fetch_stops_at_chunk_boundary_when_cancelled(server, tmp_path):
+    """取消要在 1MB 块边界生效，不能等整段（16MB 默认）拉完。"""
+    dest = tmp_path / "out.bin"
+    calls = {"n": 0}
+    lock = threading.Lock()
+
+    def cancel_check() -> bool:
+        with lock:
+            calls["n"] += 1
+            return calls["n"] > 6
+
+    start = __import__("time").monotonic()
+    with pytest.raises(fastfetch.FetchError):
+        fastfetch.fetch(server, dest, concurrency=4, chunk=1024 * 1024,
+                        cancel_check=cancel_check)
+    elapsed = __import__("time").monotonic() - start
+    assert calls["n"] >= 7, "取消检查没被调用"
+    assert elapsed < 5, f"取消生效太慢：{elapsed:.2f}s"
+
+
+def test_fetch_whole_checks_cancel(tmp_path):
+    """服务端不支持 Range 时的单连接退路也必须能取消。"""
+    class _Plain(BaseHTTPRequestHandler):
+        payload = b"y" * (8 * 1024 * 1024)
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(self.payload)))
+            self.end_headers()
+            self.wfile.write(self.payload)
+
+    httpd = HTTPServer(("127.0.0.1", 0), _Plain)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/d.bin"
+    dest = tmp_path / "out.bin"
+    with pytest.raises(fastfetch.FetchError):
+        fastfetch.fetch(url, dest, cancel_check=lambda: True)
+    httpd.shutdown()

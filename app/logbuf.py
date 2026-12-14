@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 
 LOG_PATH = os.getenv("LOG_PATH", "/data/x-drive.log")
@@ -22,6 +23,7 @@ _LINE_RE = re.compile(
 
 _installed = False
 _path = ""
+_install_lock = threading.Lock()
 
 
 class _Noise(logging.Filter):
@@ -33,25 +35,26 @@ class _Noise(logging.Filter):
 
 
 def install(path: str = "") -> str:
-    """给根 logger 挂一个追加写文件。重复调用只装一次。"""
+    """给根 logger 挂一个追加写文件。重复调用只装一次（多线程下也安全）。"""
     global _installed, _path
     target = path or LOG_PATH
-    if _installed:
-        return _path
-    try:
-        Path(target).parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, mode="a", encoding="utf-8")
-    except OSError as exc:
-        # 路径不可写不该拖垮服务：网页仍能开，只是没有文件日志
-        logging.getLogger(__name__).warning("运行日志不可写 %s：%s", target, exc)
+    with _install_lock:
+        if _installed:
+            return _path
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(target, mode="a", encoding="utf-8")
+        except OSError as exc:
+            # 路径不可写不该拖垮服务：网页仍能开，只是没有文件日志
+            logging.getLogger(__name__).warning("运行日志不可写 %s：%s", target, exc)
+            return target
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter(_FORMAT))
+        handler.addFilter(_Noise())
+        logging.getLogger().addHandler(handler)
+        _installed = True
+        _path = target
         return target
-    handler.setLevel(logging.INFO)
-    handler.setFormatter(logging.Formatter(_FORMAT))
-    handler.addFilter(_Noise())
-    logging.getLogger().addHandler(handler)
-    _installed = True
-    _path = target
-    return target
 
 
 def tail(limit: int = 300, level: str = "", q: str = "") -> dict:
