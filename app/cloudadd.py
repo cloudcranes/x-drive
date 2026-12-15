@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Callable
@@ -40,6 +41,73 @@ Progress = Callable[[int, int, int], None]
 CheckCancel = Callable[[], bool]
 Event = Callable[[str, str], None]
 LeaseCheck = Callable[[], None]
+
+# 迅雷侧明确拒绝/丢弃这次提交（含「违规资源，无法添加」）：换一条候选磁力才有意义。
+_REJECT_HINTS = ("迅雷侧拒绝", "迅雷侧查不到这个离线任务", "违规资源")
+_HASH_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def is_rejection(exc: BaseException | str) -> bool:
+    """这次失败是不是「迅雷侧拒了这条链接」——只有换源重试才可能变好。"""
+    text = str(exc or "")
+    return any(hint in text for hint in _REJECT_HINTS)
+
+
+def source_key(value: str) -> str:
+    """磁力或已试记录归一成比较键：优先小写 infohash，退化到原串前 60 字。
+
+    与 backlog.note_tried / subscribe._tried_key 的口径一致，换源时才不会因为
+    同一种子换了站点参数、或历史里存的是纯 hash 而重复撞同一条。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    from . import xunleipan
+    btih = xunleipan.info_hash_of(text)
+    if btih:
+        return btih
+    if _HASH_RE.fullmatch(text):
+        return text.lower()
+    return text[:60]
+
+
+def merge_tried(*groups) -> list[str]:
+    """合并多份已试列表并去重（保序）。"""
+    out: list[str] = []
+    for group in groups:
+        if not group:
+            continue
+        if isinstance(group, str):
+            group = [group]
+        for raw in group:
+            key = source_key(str(raw))
+            if key and key not in out:
+                out.append(key)
+    return out
+
+
+def source_try_limit() -> int:
+    """同一个任务最多尝试几条不同磁力（沿用待办的 MAX_TRIES）。"""
+    from . import backlog
+    return max(1, int(backlog.MAX_TRIES))
+
+
+async def next_source(code: str, tried, *, client=None,
+                      max_size_gb: float = 0.0,
+                      filters: dict | None = None) -> dict | None:
+    """换源：在候选池里挑下一条没试过的磁力，返回候选 dict；没有就返回 None。"""
+    code = (code or "").strip()
+    if not code:
+        return None
+    try:
+        from . import subscribe
+        best, _why = await subscribe.fetch_best(
+            code, max_size_gb, client=client,
+            tried=merge_tried(tried), filters=filters or {})
+    except Exception as exc:                    # noqa: BLE001 搜不到只当没候选
+        log.warning("换源搜候选失败 %s：%s", code, exc)
+        return None
+    return best or None
 
 
 def ready(get: Setting) -> tuple[bool, str]:

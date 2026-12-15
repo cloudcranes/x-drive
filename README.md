@@ -488,6 +488,7 @@ CODE-001/
 候选规则是**先过滤再排序**：体积上限、已试过的 infohash 先剔掉，再从剩下的里
 按「有字幕 → 高清 → 体积大」挑。首选超限就整部放弃是以前的 bug。
 同一番号最多换 3 条候选（`backlog.MAX_TRIES`），按 infohash 记，避免反复撞同一条死种。
+任务执行中若被迅雷侧明确拒绝（含「违规资源，无法添加」/解析失败/离线任务消失），会自动换下一条备选磁力重试，网页与 Bot 共用这套规则；换源试过的候选也会记回待办 `tried`。
 
 订阅面板会顺带列出「看得出你常看」的演员/系列（按已归档元数据统计），
 有 javdb ID 的可一键订阅，解析不到时可手填 ID/链接（填过即缓存）；
@@ -614,4 +615,4 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 | `app/metrics.py` | 运行指标：结果分类计数、最近成功 / 失败 |
 | `app/workspace.py` | 任务键归一（`key_of`）与目录归属 / 安全清理工具（本地下载链路已删，仅余工具） |
 
-共 1515 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。
+共 1519 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。

@@ -1548,6 +1548,40 @@ def play_url(link: str) -> str:
     return raw
 
 
+def _backlog_job_rules(job_id: str) -> tuple[float, dict, list[str]]:
+    """订阅/愿望单任务换源时沿用原条目的筛选条件与历史已试磁力。
+
+    不是待办发起的下载（手动提交/Bot 直发）没有约束，返回默认即可。
+    """
+    if not job_id:
+        return 0.0, {}, []
+    try:
+        todo = backlog_load()
+    except Exception as exc:                    # noqa: BLE001 读不到按无筛选处理
+        log.info("换源读取待办失败（按无筛选处理）：%s", exc)
+        return 0.0, {}, []
+    for sub_key, bucket in (todo or {}).items():
+        if not isinstance(bucket, dict):
+            continue
+        for item in bucket.values():
+            if not isinstance(item, dict) or item.get("job_id") != job_id:
+                continue
+            if sub_key == WISH_KEY:
+                max_gb = item.get("max_size_gb") or 0
+                filters = {}
+            else:
+                sub = (subs_load() or {}).get(sub_key) or {}
+                max_gb = sub.get("max_size_gb") or 0
+                filters = subscribe.sub_filters(sub)
+            try:
+                max_gb = max(0.0, float(max_gb))
+            except (TypeError, ValueError):
+                max_gb = 0.0
+            tried = [str(x) for x in (item.get("tried") or []) if x]
+            return max_gb, filters, tried
+    return 0.0, {}, []
+
+
 def _cloud_run(job_id: str, source: str, code: str, key: str,
                clock: dict | None = None) -> dict:
     """云添加整条链路（同步执行，由 run_web_job 在线程里调）。
@@ -1566,8 +1600,18 @@ def _cloud_run(job_id: str, source: str, code: str, key: str,
     # 子目录里，别人的落地、用户手动加的目录都进不来。
     my_inbox = cloudadd.task_inbox(inbox, key or job_id)
 
+    raw_extra = (_store().get(job_id) or {}).get("extra")
+    extra0 = raw_extra if isinstance(raw_extra, dict) else {}
+    # 换源后重启续跑：沿用的应是上次实际提交的那条候选，而不是任务行里的初始磁力。
+    prev_submit = extra0.get("cloud_submit")
+    prev_submit = prev_submit if isinstance(prev_submit, dict) else {}
+    resume_url = str(prev_submit.get("url") or "")
+    if resume_url.lower().startswith("magnet:") and resume_url != source:
+        source = resume_url
+
     job_update(job_id, stage="cloud", percent=0.0, speed=0)
-    submitted = _cloud_submit(backend, job_id, source, my_inbox)
+    cur = source
+    submitted = _cloud_submit(backend, job_id, cur, my_inbox)
 
     def on_progress(count: int, total: int, _rounds: int, **kw) -> None:
         require_lease(job_id)
@@ -1579,19 +1623,52 @@ def _cloud_run(job_id: str, source: str, code: str, key: str,
         job_update(job_id, downloaded=total, total=total, percent=pct_val,
                    error="" if not count and not pct_val else msg)
 
+    max_gb, filters, backlog_tried = _backlog_job_rules(job_id)
+    tried = cloudadd.merge_tried(extra0.get("tried"), backlog_tried, [cur])
+    try_limit = cloudadd.source_try_limit()
+
     async def wait() -> list:
         return await cloudadd.wait_landing(
-            backend, my_inbox, submitted["before"], source, get=get_setting,
+            backend, my_inbox, submitted["before"], cur, get=get_setting,
             progress=on_progress, check_cancel=lambda: cancel_requested(job_id),
             lease_check=lambda: require_lease(job_id, code),
             submitted_at=float(submitted.get("submitted_at") or 0))
 
-    try:
-        phase = time.monotonic()
-        landed = asyncio.run(wait())
-        clock["land"] = time.monotonic() - phase
-    except cloudingest.LandingTimeout as exc:
-        raise RuntimeError(str(exc)) from exc
+    phase = time.monotonic()
+    while True:
+        try:
+            landed = asyncio.run(wait())
+            break
+        except RuntimeError as exc:
+            # 迅雷侧明确拒绝（含「违规资源，无法添加」/解析失败/任务消失）：
+            # 同一条磁力再撞也不会变好，按候选池顺序换下一条重投。
+            if not cloudadd.is_rejection(exc) or not code:
+                if isinstance(exc, cloudingest.LandingTimeout):
+                    raise RuntimeError(str(exc)) from exc
+                raise          # LossOfLease / Cancelled 等必须原样冒泡
+            require_lease(job_id, code)
+            if len(tried) >= try_limit:
+                raise RuntimeError(str(exc)) from exc
+            cand = asyncio.run(cloudadd.next_source(
+                code, tried, max_size_gb=max_gb, filters=filters))
+            new_magnet = str((cand or {}).get("magnet") or "")
+            new_key = cloudadd.source_key(new_magnet)
+            if not new_magnet or not new_key or new_key in tried:
+                raise RuntimeError(str(exc)) from exc
+            tried.append(new_key)
+            cur = new_magnet
+            require_lease(job_id, code)
+            raw_now = (_store().get(job_id) or {}).get("extra")
+            extra_now = raw_now if isinstance(raw_now, dict) else {}
+            job_update(job_id, extra={**extra_now, "tried": list(tried),
+                                      "infohash": new_key})
+            job_event(job_id, "stage",
+                      f"迅雷拒绝换源：改用备选磁力重试（已试 {len(tried)} 个种子）")
+            job_update(job_id, percent=0.0, downloaded=0, total=0, speed=0,
+                       error=f"迅雷拒绝，已换备用磁力重试（第 {len(tried)} 个种子）")
+            # 换源要重新提交：URL 变了，_cloud_submit 会拍新快照并重新投递
+            submitted = _cloud_submit(backend, job_id, cur, my_inbox)
+    clock["land"] = time.monotonic() - phase
     if not landed:
         raise RuntimeError("云添加没有落地任何内容")
 
@@ -1610,6 +1687,7 @@ def _cloud_run(job_id: str, source: str, code: str, key: str,
         for f in failed:
             job_event(job_id, "failed", f"整理 {f.get('source')} 失败：{f.get('error')}")
     return {"landed": [x.folder for x in landed], "records": records,
+            "source": cur,
             "inbox": my_inbox, "inbox_root": inbox, "dest": dest, "_backend": backend,
             # 1.4：清理挪到记账之后，由调用方在归档落盘成功后执行
             "cleanup": pending, "failed": failed}
@@ -1629,6 +1707,7 @@ def _finish_cloud(job_id: str, source: str, out: dict) -> None:
     records = out.get("records") or []
     if not records:
         raise RuntimeError("云添加没有产出可归档的目录")
+    source = str(out.get("source") or source)
     for rec in records:
         folder = rec["folder"]
         _archive_lease(job_id, folder)
@@ -3377,6 +3456,13 @@ def reconcile_backlog(todo: dict) -> list[dict]:
             if job and job.get("stage") == "deferred":
                 continue                     # 等额度，不算失败
             why = (job or {}).get("error") or ("任务记录已不存在" if not job else "未完成")
+            # 任务执行中自动换源试过的候选也要记回待办，否则下一轮会再次
+            # 选中那条已经被迅雷拒绝的候选，白白多耗一轮。
+            job_extra = (job or {}).get("extra")
+            if isinstance(job_extra, dict):
+                for raw in job_extra.get("tried") or []:
+                    if raw:
+                        backlog.note_tried(todo, sub_key, code, str(raw))
             backlog.mark(todo, sub_key, code, backlog.PENDING,
                          f"上次提交未成功：{str(why)[:120]}")
             (todo.get(sub_key) or {})[code]["job_id"] = ""

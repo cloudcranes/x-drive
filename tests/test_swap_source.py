@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import cloudadd, main, sources
+from app import backlog, cloudadd, cloudingest, main, sources, store, web
 
 
 def _magnet(btih: str) -> str:
@@ -160,3 +160,158 @@ def test_dead_seed_gives_up_when_no_other_candidate(tmp_path, monkeypatch):
     assert "✅" not in reply
     # 只投了一次（死种），换源发现没有别的候选就放弃，不会反复投
     assert len(submitted) == 1
+
+
+def test_bot_violation_swaps_source_too(tmp_path, monkeypatch):
+    """违规资源与死种走同一套换源路径。"""
+    rejected = RuntimeError("迅雷侧拒绝了这次下载：违规资源，无法添加")
+    calls = {"n": 0}
+
+    def side_effect():
+        calls["n"] += 1
+        return rejected if calls["n"] == 1 else None
+
+    cfg, submitted = _install(monkeypatch, tmp_path, side_effect)
+
+    async def fake_search(code, client=None, limit=30):
+        return [
+            {"magnet": _magnet("a" * 40), "has_subtitle": False, "is_hd": False,
+             "seeders": 1, "size_bytes": 1},
+            {"magnet": _magnet("b" * 40), "has_subtitle": False, "is_hd": False,
+             "seeders": 1, "size_bytes": 1},
+        ]
+    monkeypatch.setattr(sources, "search", fake_search)
+
+    reply = asyncio.run(main.run_task(
+        cfg, None, {}, "SSIS-123 " + _magnet("a" * 40), _async_progress()))
+
+    assert "✅" in reply, reply
+    assert submitted == [_magnet("a" * 40), _magnet("b" * 40)]
+
+
+# ─────────────────────────────────────────── 网页侧云添加的违规换源
+
+class _WebLanding:
+    def __init__(self, folder="DEMO-1", total=1024):
+        self.folder = folder
+        self.total = total
+        self.files = [{"name": "DEMO-1.mp4", "size": total}]
+
+
+def _install_web(monkeypatch, tmp_path, wait_effect):
+    from types import SimpleNamespace
+
+    st = store.Store(str(tmp_path / "jobs.db"))
+    monkeypatch.setattr(web, "STORE", st)
+    monkeypatch.setattr(web, "STATE", str(tmp_path / "state.json"))
+    monkeypatch.setattr(web, "JOBS", {})
+    monkeypatch.setattr(web, "LEASES", {})
+    monkeypatch.setattr(web, "_lease_live", {})
+    monkeypatch.setattr(web, "CANCEL", {})
+    monkeypatch.setattr(web, "lease_alive", lambda job_id: True)
+    monkeypatch.setattr(web, "cloud_ready", lambda: (True, "ok"))
+    monkeypatch.setattr(web, "get_setting", lambda key: {
+        "CLOUD_INBOX": "inbox", "CLOUD_DEST": "dest"}.get(key))
+    backend = SimpleNamespace(kind="clouddrive2")
+    monkeypatch.setattr(web.storage, "get", lambda: backend)
+    monkeypatch.setattr(web.cloudadd, "destinations", lambda get: ("inbox", "dest"))
+    monkeypatch.setattr(web.cloudadd, "task_inbox", lambda inbox, key: f"{inbox}/{key}")
+
+    submitted: list[str] = []
+    waited: list[str] = []
+
+    def fake_submit(backend, source, my_inbox):
+        submitted.append(source)
+        return {"before": {}, "inbox": my_inbox}
+
+    monkeypatch.setattr(web.cloudadd, "submit", fake_submit)
+
+    async def fake_wait(backend, my_inbox, before, source, **kw):
+        waited.append(source)
+        eff = wait_effect(source, len(waited)) if callable(wait_effect) else wait_effect
+        if isinstance(eff, Exception):
+            raise eff
+        return [_WebLanding()]
+
+    monkeypatch.setattr(web.cloudadd, "wait_landing", fake_wait)
+    monkeypatch.setattr(web.cloudadd, "organize_landed", lambda *a, **k: ([{
+        "folder": "DEMO-1", "path": "clouddrive2:dest/DEMO-1",
+        "backend": "clouddrive2", "root": "dest", "rel": "dest/DEMO-1",
+        "files": ["DEMO-1.mp4"], "files_detail": [{"name": "DEMO-1.mp4", "size": 1024}],
+        "size": 1024, "inbox": "inbox/task"}], [], []))
+    st.start("jw", "DEMO-1", _magnet("a" * 40))
+    return st, submitted, waited
+
+
+def test_web_violation_swaps_source_then_lands(tmp_path, monkeypatch):
+    """网页任务被迅雷判违规资源拒绝时，自动换候选并记录新来源。"""
+    def effect(source, n):
+        if n == 1:
+            return cloudingest.LandingTimeout(
+                "迅雷侧拒绝了这次下载：违规资源，无法添加")
+        return None
+
+    st, submitted, waited = _install_web(monkeypatch, tmp_path, effect)
+
+    async def fake_search(code, client=None, limit=30):
+        return [
+            {"magnet": _magnet("a" * 40), "has_subtitle": False, "is_hd": False,
+             "seeders": 1, "size_bytes": 1},
+            {"magnet": _magnet("b" * 40), "has_subtitle": False, "is_hd": False,
+             "seeders": 1, "size_bytes": 1},
+        ]
+    monkeypatch.setattr(sources, "search", fake_search)
+
+    out = web._cloud_run("jw", _magnet("a" * 40), "DEMO-1", "DEMO1")
+
+    assert out["source"] == _magnet("b" * 40)
+    assert submitted == [_magnet("a" * 40), _magnet("b" * 40)]
+    assert waited == [_magnet("a" * 40), _magnet("b" * 40)]
+    extra = st.get("jw")["extra"]
+    assert extra["infohash"] == "b" * 40
+    assert extra["tried"] == ["a" * 40, "b" * 40]
+    assert any("换源" in e["detail"] for e in st.events("jw"))
+
+
+def test_web_violation_stops_at_try_limit(tmp_path, monkeypatch):
+    """连续被拒时最多尝试 MAX_TRIES 条不同磁力，不无限换源。"""
+    def effect(source, n):
+        return cloudingest.LandingTimeout(
+            "迅雷侧拒绝了这次下载：违规资源，无法添加")
+
+    st, submitted, waited = _install_web(monkeypatch, tmp_path, effect)
+
+    async def fake_search(code, client=None, limit=30):
+        return [
+            {"magnet": _magnet(ch * 40), "has_subtitle": False, "is_hd": False,
+             "seeders": 1, "size_bytes": 1}
+            for ch in ("a", "b", "c", "d")
+        ]
+    monkeypatch.setattr(sources, "search", fake_search)
+
+    with pytest.raises(RuntimeError) as caught:
+        web._cloud_run("jw", _magnet("a" * 40), "DEMO-1", "DEMO1")
+
+    assert "违规资源" in str(caught.value)
+    assert len(submitted) == backlog.MAX_TRIES == 3
+    assert len(waited) == 3
+
+
+def test_reconcile_backlog_merges_job_tried_candidates(tmp_path, monkeypatch):
+    """任务失败回滚待办时，把自动换源试过的候选一并记入 tried。"""
+    st = store.Store(str(tmp_path / "jobs.db"))
+    st.start("jw", "DEMO-1", _magnet("a" * 40), owner="web")
+    st.update_cas("jw", "", stage="failed", error="迅雷侧拒绝：违规资源，无法添加",
+                  extra={"tried": ["a" * 40, "b" * 40, "c" * 40]})
+    todo = {"wishlist": {"DEMO-1": {
+        "state": backlog.QUEUED, "tries": 0, "job_id": "jw", "date": "", "title": "",
+        "tried": ["a" * 40]}}}
+    monkeypatch.setattr(web, "_store", lambda: st)
+    monkeypatch.setattr(web, "archived_codes", lambda: set())
+
+    changed = web.reconcile_backlog(todo)
+
+    item = todo["wishlist"]["DEMO-1"]
+    assert item["state"] == backlog.PENDING
+    assert item["tried"] == ["a" * 40, "b" * 40, "c" * 40]
+    assert changed and changed[0]["code"] == "DEMO-1"

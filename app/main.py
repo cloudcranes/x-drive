@@ -445,26 +445,15 @@ async def deliver(ctx: ContextTypes.DEFAULT_TYPE, url: str, status: Message, for
 
 async def next_candidate_magnet(code: str, tried_btih: set[str],
                                 client: httpx.AsyncClient | None = None) -> str:
-    """死种换源：搜候选，跳过已试过的 infohash，返回下一条候选磁力。
+    """换源：搜候选，跳过已试过的 infohash，返回下一条候选磁力。
 
     返回空串表示没有可换的候选。按 **infohash** 判同源，而不是磁力字符串 ——
     同一种子换不同 tracker 参数不该被当成「新候选」反复撞同一条死种。
     排序口径沿用 sources.rank（字幕 → 高清 → 做种 → 体积），挑到的第一条
-    没试过的就是下一条。
+    没试过的就是下一条。网页与 Bot 共用 cloudadd.next_source。
     """
-    if not code:
-        return ""
-    try:
-        items = await sources.search(code, client=client, limit=30)
-    except Exception as exc:
-        log.warning("换源搜候选失败 %s：%s", code, exc)
-        return ""
-    for item in items:
-        magnet = item.get("magnet") or ""
-        btih = xunleipan.info_hash_of(magnet)
-        if btih and btih not in tried_btih:
-            return magnet
-    return ""
+    best = await cloudadd.next_source(code, tried_btih, client=client)
+    return str((best or {}).get("magnet") or "")
 
 
 async def _probe_source(client: httpx.AsyncClient, source: str) -> dict:
@@ -597,16 +586,20 @@ async def run_task(
             # 提交（或续接）：同一链接已有提交记录时不重复投
             prev_extra = task_store(cfg).get(job_id).get("extra") or {}
             prev = prev_extra.get("cloud_submit") or {}
-            if prev.get("url") == source and prev.get("inbox") == my_inbox \
+            cur = source
+            resume_url = str(prev.get("url") or "")
+            if resume_url.lower().startswith("magnet:") and resume_url != source:
+                cur = resume_url              # 换源后重启续跑：沿用上次实际提交的候选
+            if prev.get("url") == cur and prev.get("inbox") == my_inbox \
                     and prev.get("before") is not None:
                 before = dict(prev.get("before") or {})
                 task_event(cfg, job_id, "stage", f"cloud 续接（有提交记录，不重复提交）到 {my_inbox}")
             else:
                 task_event(cfg, job_id, "stage", f"cloud 提交到 {my_inbox}")
-                before = cloudadd.submit(backend, source, my_inbox)["before"]
+                before = cloudadd.submit(backend, cur, my_inbox)["before"]
                 task_update(cfg, job_id, extra={
-                    **prev_extra, "cloud_inbox": my_inbox, "cloud_url": source,
-                    "cloud_submit": {"url": source, "inbox": my_inbox,
+                    **prev_extra, "cloud_inbox": my_inbox, "cloud_url": cur,
+                    "cloud_submit": {"url": cur, "inbox": my_inbox,
                                      "before": before, "at": time.time()}})
 
             phase = time.monotonic()
@@ -622,11 +615,12 @@ async def run_task(
                 task_update(cfg, job_id, downloaded=total, total=total, percent=pct_val,
                             error="" if not count and not pct_val else msg)
 
-            # 死种换源：迅雷解析失败（0 个做种）时换候选池里的下一条，
-            # 而不是反复撞同一条。按 infohash 判同源 —— 同一种子换不同 tracker
-            # 参数不该被当成「新候选」反复撞。
-            tried_btih = {b for b in (xunleipan.info_hash_of(source),) if b}
-            cur = source
+            # 换源：迅雷明确拒绝（违规资源/解析失败/任务消失）时按候选池
+            # 顺序换下一条重投，而不是反复撞同一条。按 infohash 判同源 ——
+            # 同一种子换不同 tracker 参数不该被当成「新候选」反复撞；
+            # 数量沿用 backlog.MAX_TRIES，避免烧光每日云添加额度。
+            tried = cloudadd.merge_tried(prev_extra.get("tried"), [cur])
+            try_limit = cloudadd.source_try_limit()
             while True:
                 try:
                     extra_now = task_store(cfg).get(job_id).get("extra") or {}
@@ -639,23 +633,27 @@ async def run_task(
                         submitted_at=submitted_at)
                     break
                 except RuntimeError as exc:
-                    if "迅雷侧拒绝" not in str(exc) or not code:
+                    if not cloudadd.is_rejection(exc) or not code:
                         raise
-                    new_magnet = await next_candidate_magnet(code, tried_btih, client)
-                    if not new_magnet:
-                        raise              # 没有可换的候选了，按死种收尾
-                    btih = xunleipan.info_hash_of(new_magnet)
-                    if btih:
-                        tried_btih.add(btih)
+                    if len(tried) >= try_limit:
+                        raise
+                    new_magnet = await next_candidate_magnet(code, tried, client)
+                    btih = cloudadd.source_key(new_magnet)
+                    if not new_magnet or not btih or btih in tried:
+                        raise              # 没有可换的候选了，按本次拒绝收尾
+                    tried.append(btih)
                     cur = new_magnet
                     task_event(cfg, job_id, "stage",
-                               f"死种换源：换一条候选重下（已试 {len(tried_btih)} 个种子）")
-                    await progress(f"↻ {code} 疑似死种，已换一条候选重下（第 {len(tried_btih)} 个）")
-                    # 换源要重新提交：清掉旧链接的提交记录，走一次新的 submit
+                               f"迅雷拒绝换源：改用备选磁力重试（已试 {len(tried)} 个种子）")
+                    await progress(f"↻ {code} 迅雷拒绝，已换一条候选重试（第 {len(tried)} 个）")
+                    # 换源要重新提交：拍新快照并走一次新的 submit，同时持久化
+                    # 当前候选与已试列表，重启后续跑不会退回被拒的旧磁力。
                     before = cloudadd.submit(backend, cur, my_inbox)["before"]
                     task_update(cfg, job_id, extra={
                         **(task_store(cfg).get(job_id).get("extra") or {}),
                         "cloud_url": cur,
+                        "infohash": btih,
+                        "tried": list(tried),
                         "cloud_submit": {"url": cur, "inbox": my_inbox,
                                          "before": before, "at": time.time()}})
             clock["download"] = time.monotonic() - phase
@@ -688,7 +686,7 @@ async def run_task(
                 raw = (task_store(cfg).get(job_id) or {}).get("extra")
                 extra = raw if isinstance(raw, dict) else {}
                 record = cloudadd.build_record(
-                    rec, scraped=info, source=source,
+                    rec, scraped=info, source=cur,
                     infohash=str(extra.get("infohash") or ""))
                 core.update_state(cfg.state_path, {folder: record})
                 state[folder] = record
