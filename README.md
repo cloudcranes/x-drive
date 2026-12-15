@@ -615,4 +615,4 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 | `app/metrics.py` | 运行指标：结果分类计数、最近成功 / 失败 |
 | `app/workspace.py` | 任务键归一（`key_of`）与目录归属 / 安全清理工具（本地下载链路已删，仅余工具） |
 
-共 1519 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。
+共 1522 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。

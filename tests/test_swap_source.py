@@ -162,6 +162,23 @@ def test_dead_seed_gives_up_when_no_other_candidate(tmp_path, monkeypatch):
     assert len(submitted) == 1
 
 
+def test_bot_organize_all_failed_reports_reason_not_index_error(tmp_path, monkeypatch):
+    """全部落地条目整理失败时，应报真实整理错误，不能崩成 list index out of range。"""
+    cfg, _submitted = _install(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(cloudadd, "organize_landed", lambda *a, **k: (
+        [], [], [{"source": "DEMO-1", "error": "目标已存在：DEMO-1.srt"}]))
+
+    reply = asyncio.run(main.run_task(
+        cfg, None, {}, "SSIS-123 " + _magnet("a" * 40), _async_progress()))
+
+    assert "list index out of range" not in reply
+    assert "云盘整理失败" in reply and "目标已存在" in reply
+    row = next(r for r in store.Store(cfg.jobs_db).recent(10)
+               if r["code"] == "SSIS-123")
+    assert row["stage"] == "failed"
+    assert "目标已存在" in (row["error"] or "")
+
+
 def test_bot_violation_swaps_source_too(tmp_path, monkeypatch):
     """违规资源与死种走同一套换源路径。"""
     rejected = RuntimeError("迅雷侧拒绝了这次下载：违规资源，无法添加")

@@ -463,6 +463,22 @@ async def _probe_source(client: httpx.AsyncClient, source: str) -> dict:
     return await whatslink.lookup(client, source)
 
 
+def _find_archive_record(state: dict, code: str) -> dict:
+    """按番号在归档表里找记录（与网页端同口径，兼容大小写/去连字符）。"""
+    wanted = str(code or "").strip()
+    if not wanted:
+        return {}
+    for key in (wanted, wanted.upper(), wanted.lower()):
+        record = (state or {}).get(key)
+        if record:
+            return record
+    target = workspace.key_of(wanted)
+    for key, record in (state or {}).items():
+        if workspace.key_of(str(key)) == target:
+            return record
+    return {}
+
+
 def _direct_link_for(last: dict) -> str:
     """取归档文件的直链（官方 API）。取不到返回空串。
 
@@ -542,6 +558,43 @@ async def run_task(
 
         if resume_id and index == 1:
             job_id = resume_id              # 2.5 沿用原任务记录，不新建
+            row = task_store(cfg).get(job_id) or {}
+            if not row:
+                failures.append(f"{key} 原任务记录已不存在，跳过续跑")
+                continue
+            row_code = str(row.get("code") or "")
+            if not code and row_code:
+                code = key = codes.key(row_code)
+            stage = str(row.get("stage") or "")
+            # resume_pending 读出的待续列表只是快照：等待期间网页端可能已经
+            # 把同一条任务跑完并写成 done。这里必须按库里最新阶段复核，否则
+            # 会把已完成的任务再下载一遍（实测 TYSF-026 因此撞「目标已存在」）。
+            if stage not in store.RUNNING:
+                results.append(
+                    f"♻️ {code or row_code or key} 任务已结束（{stage or '未知'}），跳过续跑")
+                continue
+            # 归档已落盘但任务行还没来得及写 done（崩溃窗口）：补写终态并跳过，
+            # 不再重跑一遍落地/整理。
+            if code:
+                try:
+                    fresh = core.load_state(cfg.state_path) if os.path.exists(cfg.state_path) else state
+                except Exception as exc:    # noqa: BLE001 读不到按任务行判断
+                    log.warning("续跑读取归档状态失败：%s", exc)
+                    fresh = state
+                existing = _find_archive_record(fresh or {}, code)
+                if existing and (existing.get("manifest") or existing.get("size")):
+                    extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
+                    extra = {**extra, "cloud": existing}
+                    extra.pop("cloud_submit", None)
+                    if not str(row.get("exec_owner") or ""):
+                        task_store(cfg).update_cas(
+                            job_id, "", stage="done",
+                            folder=existing.get("folder") or code,
+                            size=int(existing.get("size") or 0),
+                            error="", extra=extra)
+                        task_event(cfg, job_id, "done", f"{code} 已归档（续跑跳过并补写终态）")
+                    results.append(f"♻️ {code} 已归档，跳过续跑")
+                    continue
             task_event(cfg, job_id, "resumed", f"重启续跑 {key}")
         else:
             # 与网页端共用任务表：同番号在两边只会有一个执行者
@@ -672,6 +725,15 @@ async def run_task(
                 for f in failed:
                     task_event(cfg, job_id, "failed",
                                f"整理 {f.get('source')} 失败：{f.get('error')}")
+            if not records:
+                # 全部落地条目整理失败时 records 为空：必须报出真正的整理错误，
+                # 不能继续往下走 records[-1] 崩成「list index out of range」。
+                if failed:
+                    detail = "；".join(
+                        f"{f.get('source') or '落地条目'}：{f.get('error') or '未知错误'}"
+                        for f in failed)
+                    raise RuntimeError(f"云盘整理失败：{detail}")
+                raise RuntimeError("云添加没有产出可归档的目录")
 
             require_lease(cfg, job_id)          # 写归档前
             for rec in records:

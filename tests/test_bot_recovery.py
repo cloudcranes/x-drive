@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from app import cloudadd, main, store
+from app import cloudadd, core, main, store
 
 
 def _cloud_ok(monkeypatch):
@@ -81,6 +81,55 @@ def test_run_task_resume_reuses_job_id(tmp_path, monkeypatch):
 
     assert claimed == [], "resume_id 时不该新建任务"
     assert st.get("old1")["stage"] == "downloading", "原记录还在，没被新 id 顶掉"
+
+
+def test_resume_skips_job_already_done(tmp_path, monkeypatch):
+    """续跑快照过期：任务已被网页端跑成 done，就不能再下载一遍。"""
+    cfg = cfg_for(tmp_path)
+    st = store.Store(cfg.jobs_db)
+    st.start("old1", "TYSF-026", "magnet:?xt=urn:btih:" + "b" * 40)
+    st.update("old1", stage="done")
+    _cloud_ok(monkeypatch)
+    monkeypatch.setattr(main, "scheduling_gate",
+                        lambda _c: {"open": True, "reason": "", "mark": {}})
+    monkeypatch.setattr(main, "task_store", lambda _c: st)
+    monkeypatch.setattr(main, "lease_begin",
+                        lambda *a: pytest.fail("已结束的任务不该再领租约重跑"))
+
+    out = asyncio.run(main.run_task(
+        cfg, None, {}, "magnet:?xt=urn:btih:" + "b" * 40,
+        lambda t: asyncio.sleep(0), force=True, chat_id=1, resume_id="old1"))
+
+    assert "跳过续跑" in out
+    assert st.get("old1")["stage"] == "done"
+    assert not any(e["kind"] == "resumed" for e in st.events("old1"))
+
+
+def test_resume_skips_when_archive_record_exists(tmp_path, monkeypatch):
+    """归档已落盘但任务行还是活跃态：补写终态并跳过，别再撞「目标已存在」。"""
+    cfg = cfg_for(tmp_path)
+    st = store.Store(cfg.jobs_db)
+    st.start("old2", "TYSF-026", "magnet:?xt=urn:btih:" + "d" * 40)
+    st.update("old2", stage="downloading")
+    core.save_state(cfg.state_path, {"TYSF-026": {
+        "code": "TYSF-026", "folder": "TYSF-026",
+        "files": ["TYSF-026.mp4"], "size": 1024}})
+    _cloud_ok(monkeypatch)
+    monkeypatch.setattr(main, "scheduling_gate",
+                        lambda _c: {"open": True, "reason": "", "mark": {}})
+    monkeypatch.setattr(main, "task_store", lambda _c: st)
+    monkeypatch.setattr(main, "lease_begin",
+                        lambda *a: pytest.fail("已有归档记录的任务不该重跑"))
+
+    out = asyncio.run(main.run_task(
+        cfg, None, {}, "magnet:?xt=urn:btih:" + "d" * 40,
+        lambda t: asyncio.sleep(0), force=True, chat_id=1, resume_id="old2"))
+
+    row = st.get("old2")
+    assert "已归档" in out and "跳过续跑" in out
+    assert row["stage"] == "done"
+    assert row["extra"]["cloud"]["code"] == "TYSF-026"
+    assert any("已归档" in e["detail"] for e in st.events("old2"))
 
 
 def test_resume_pending_uses_jobs_table_not_only_pending_files(tmp_path, monkeypatch):
