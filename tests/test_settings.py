@@ -260,3 +260,19 @@ def test_every_setting_has_tier():
     assert snap["CD2_URL"]["tier"] == "key"
     assert snap["CD2_TLS"]["tier"] == "advanced"
     assert snap["CLOUD_POLL"]["tier"] == "auto"
+
+
+def test_web_set_settings_exception_includes_error(tmp_path, monkeypatch):
+    """保存设置抛异常时要把原因带回去，不能只留 failed:* 让前端显示通用失败。"""
+    from app import web
+    monkeypatch.setattr(web, "STORE", _store(tmp_path))
+    monkeypatch.setattr(web, "_settings", None)
+
+    def boom(self, *a, **k):
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(settings_mod.Settings, "set_many", boom)
+    out = web.set_settings({"CLOUD_POLL": 5})
+    assert out["ok"] is False
+    assert "db locked" in out["error"]
+    assert out["failed"]

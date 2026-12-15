@@ -274,7 +274,9 @@ def set_settings(updates: dict) -> dict:
         result = _get_settings().set_many(updates, atomic=True)
     except Exception as exc:
         log.warning("批量写设置失败：%s", exc)
-        return {"ok": False, "saved": [], "failed": {"*": str(exc)[:120]}}
+        detail = str(exc)[:120]
+        return {"ok": False, "saved": [], "failed": {"*": detail},
+                "error": f"批量写设置失败：{detail}"}
     if result.get("saved"):
         storage.reset()
     return result
@@ -3165,8 +3167,10 @@ def run_subscriptions(only: str = "", respect_schedule: bool = False) -> dict:
                 if kept_items:
                     backlog.remember(todo, key, kept_items, today)
             data[key]["cursor"] = found["cursor"]
-            # 断点续扫：全量回填没到底就记下 next_page，下一轮从这里接着翻
-            if full_series and "next_page" in found:
+            # 断点续扫：全量回填没到底就记下 next_page，下一轮从这里接着翻；
+            # 请求失败时保持原断点，不能拿默认 next_page=1 把进度倒退。
+            discovery_ok = found.get("ok", not found.get("error"))
+            if full_series and discovery_ok and "next_page" in found:
                 try:
                     data[key]["backfill_page"] = int(found.get("next_page") or 1)
                 except Exception:

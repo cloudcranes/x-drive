@@ -943,8 +943,8 @@
   </div>
 
   <!-- ── 播放器（沉浸式） ─────────────────────────────── -->
-  <div v-if="player" ref="playerRoot" role="dialog" aria-modal="true" aria-label="视频播放器"
-    class="player-shell fixed inset-0 z-[60] overflow-hidden select-none"
+  <div v-if="player" ref="playerRoot" role="dialog" aria-modal="true" aria-label="视频播放器" tabindex="-1"
+    class="player-shell fixed inset-0 z-[60] overflow-hidden select-none outline-none"
     :class="player.controls || !player.playing ? 'cursor-default' : 'cursor-none'"
     @mousemove="showControls">
 
@@ -963,11 +963,15 @@
         @timeupdate="onTime" @loadedmetadata="onMeta" @waiting="onWaiting"
         @canplay="onCanPlay" @playing="onCanPlay" @play="onPlay" @pause="onPause"
         @progress="onProgress" @volumechange="onVolumeChange" @ratechange="onRateChange"
-        @seeked="saveProgress" @ended="onEnded"></video>
+        @error="onError" @seeked="saveProgress" @ended="onEnded"></video>
+
+      <div v-if="player.error" class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+        <div role="alert" class="max-w-lg rounded-2xl border border-rose-800/60 bg-rose-950/80 px-5 py-4 text-center text-xs md:text-sm text-rose-100 backdrop-blur-xl">{{ player.error }}</div>
+      </div>
 
       <!-- 中央播放 / 加载 -->
       <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-        <button v-if="!player.playing && !player.loading" type="button" @click.stop="togglePlay"
+        <button v-if="!player.playing && !player.loading && !player.error" type="button" @click.stop="togglePlay"
           class="player-center-btn pointer-events-auto inline-flex items-center justify-center" aria-label="播放">
           <svg class="w-8 h-8 translate-x-[2px]" aria-hidden="true"><use href="#i-play"/></svg>
         </button>
@@ -1987,8 +1991,19 @@ createApp({
       if (_hideTimer) { clearTimeout(_hideTimer); _hideTimer = null; }
       saveProgress();
     };
-    const onWaiting = () => { const p = player.value; if (p) p.loading = true; };
-    const onCanPlay = () => { const p = player.value; if (p) p.loading = false; };
+    const onWaiting = () => { const p = player.value; if (p && !p.error) p.loading = true; };
+    const onCanPlay = () => { const p = player.value; if (p) { p.loading = false; p.error = ""; } };
+    const onError = () => {
+      const p = player.value, v = video.value;
+      if (!p) return;
+      p.loading = false;
+      p.playing = false;
+      p.controls = true;
+      const code = v && v.error && Number(v.error.code);
+      const why = code === 2 ? "网络错误" : code === 3 ? "解码失败"
+        : code === 4 ? "格式不支持或地址不可用" : "加载失败";
+      p.error = "视频流加载失败（" + why + "），请稍后重试或切换画质。";
+    };
     const onProgress = () => {
       const p = player.value, v = video.value;
       if (!p || !v || !v.buffered || !v.buffered.length) return;
@@ -2025,8 +2040,12 @@ createApp({
           .filter(m => m.url);
         // P2-13：用下标跟踪当前画质，避免不同画质恰好同 url 时多按钮同时高亮
         const mediaIdx = Math.max(0, medias.findIndex(m => m.url === src));
-        // 续播：看过且没看完的，从上次位置接着放
-        const resumeAt = t.watch && !t.watch.done ? Math.max(0, Number(t.watch.pos) || 0) : 0;
+        // 续播：看过且没看完的，从上次位置接着放；接近结尾（90% 以上）就从头开始
+        const w = t.watch || {};
+        const wPos = Math.max(0, Number(w.pos) || 0);
+        const wDur = Math.max(0, Number(w.dur) || 0);
+        const resumeAt = !w.done && wPos > 0
+          && (!wDur || (wPos < wDur && wPos / wDur < 0.9)) ? wPos : 0;
         clearPlayerTimers();
         player.value = {
           code, title: (t.meta && t.meta.title) || "", cover: coverSrc(t.meta && (t.meta.cover || t.meta.cover_url)),
@@ -2038,9 +2057,17 @@ createApp({
           pos: 0, dur: 0, loading: true,
           playing: false, volume: 1, muted: false, rate: 1, buffered: 0,
           info: false, controls: true, seeking: false, fullscreen: false,
-          menu: "", hud: "", hoverPct: null, hoverTime: 0,
+          menu: "", hud: "", error: "", hoverPct: null, hoverTime: 0,
         };
         detail.value = null;
+        // 打开播放器后把焦点移进对话框，否则焦点留在底层卡片按钮上，
+        // 键盘快捷键会被目标元素检查全部拦掉。
+        nextTick(() => {
+          const root = playerRoot.value;
+          if (root && root.focus) {
+            try { root.focus({preventScroll: true}); } catch (e) { /* 忽略 */ }
+          }
+        });
       } catch (e) { toast("取直链失败：" + (e.message || e), false); }
     };
 
@@ -2067,7 +2094,9 @@ createApp({
       const dur = Number(v.duration) || 0;
       const pos = Number(v.currentTime) || 0;
       if (!dur) return;
-      return post("/api/watch", {code: p.code, pos: Math.round(pos), dur: Math.round(dur), done: pos / dur >= 0.9}).catch(() => {});
+      // 不显式发送 done：后端会按 90% 自动标记已看，同时保留用户手动
+      // 标记的「已看」，不会被暂停/拖动/关闭改回 false。
+      return post("/api/watch", {code: p.code, pos: Math.round(pos), dur: Math.round(dur)}).catch(() => {});
     };
     const onTime = () => {
       const p = player.value, v = video.value;
@@ -2082,9 +2111,17 @@ createApp({
       p.dur = Number(v.duration) || 0;
       p.pos = Number(v.currentTime) || 0;
       try { v.playbackRate = Number(p.rate) || 1; } catch (e) { /* 忽略 */ }
-      // 续播：metadata 到位后才知道时长，太早设 currentTime 会被浏览器丢掉
+      // 续播：metadata 到位后才知道时长，太早设 currentTime 会被浏览器丢掉；
+      // 进度已接近结尾时忽略续播，从头播放并清掉续播提示
       if (p.resumeAt && p.pos < 1) {
-        try { v.currentTime = p.resumeAt; } catch (e) { /* 时长还没就绪，下一次再试 */ }
+        const at = Number(p.resumeAt) || 0;
+        const dur = Number(p.dur) || 0;
+        if (at > 0 && dur > 0 && at < dur && at / dur < 0.9) {
+          try { v.currentTime = at; } catch (e) { /* 时长还没就绪，下一次再试 */ }
+        } else {
+          p.resumeAt = 0;
+          p.resume = "";
+        }
       }
     };
     const onEnded = async () => {
@@ -2112,6 +2149,8 @@ createApp({
     // P2-9：Esc 在任何层都生效（详情/订阅/相册/lightbox/手机搜索层），不再
     // 只在播放器打开时才可用；且焦点在输入框/按钮等可交互元素上时不抢键。
     const onPlayerKey = (e) => {
+      // 带修饰键的组合留给浏览器（Ctrl+W、Cmd+R 之类），不抢快捷键
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
       if (k === "Escape") {
         // 从最上层弹层开始关，避免从详情里打开画廊时先关掉底层详情。
@@ -2155,6 +2194,7 @@ createApp({
       player.value.resumeAt = 0;
       player.value.resume = "";
       player.value.loading = true;
+      player.value.error = "";
       player.value.buffered = 0;
       player.value.menu = "";
       player.value.hoverPct = null;
@@ -2187,9 +2227,11 @@ createApp({
         if (dur) {
           const t = tasks.value.find(x => (x.code || x.id) === (p.code || p.id));
           if (t) {
+            const alreadyDone = !!(t.watch && t.watch.done);
             const pct = Math.min(100, pos / dur * 100);
             t.watch = Object.assign({}, t.watch, {
-              pos: Math.round(pos), dur: Math.round(dur), pct, done: pos / dur >= 0.9,
+              pos: Math.round(alreadyDone ? dur : pos), dur: Math.round(dur),
+              pct: alreadyDone ? 100 : pct, done: alreadyDone || pos / dur >= 0.9,
             });
           }
         }
@@ -2218,7 +2260,8 @@ createApp({
       } catch (e) { toast("保存失败：" + (e.message || e), false); }
     };
     const toggleFav = (t) => patchWatch(t, {fav: !(t.watch && t.watch.fav)});
-    const toggleDone = (t) => patchWatch(t, {done: !(t.watch && t.watch.done), pos: (t.watch && t.watch.pos) || 0, dur: (t.watch && t.watch.dur) || 0});
+    // 只切换 done，不附带 pos/dur=0，避免把已有播放进度清掉
+    const toggleDone = (t) => patchWatch(t, {done: !(t.watch && t.watch.done)});
 
     const rename = async (t) => {
       const to = prompt("新的名称 / 番号：", t.code || t.id);
@@ -2341,14 +2384,20 @@ createApp({
           }
         }
         // 密钥字段若用户没动（仍空串/未显示），根本不会进 changed —— 不会误清空。
-        const r = await post("/api/settings", {updates: changed});
+        // 用 api() 而不是 post()：保存接口 ok:false 时还带有 saved/failed 明细，
+        // post() 会直接抛异常把这些信息丢掉。
+        const r = await api("/api/settings", {method: "POST", body: JSON.stringify({updates: changed})});
         if (r.ok === false) {
           const saved = (r.saved || []).length;
           const failed = Object.keys(r.failed || {});
+          const details = failed.map(k => {
+            const why = r.failed[k];
+            return why && why !== k ? `${k}（${why}）` : k;
+          }).join("、");
           saveOk.value = saved > 0;
           saveMsg.value = saved > 0
-            ? `已保存 ${saved} 项，${failed.length} 项失败：${failed.join(", ")}`
-            : "保存失败：" + (r.error || "类型不匹配");
+            ? `已保存 ${saved} 项，${failed.length} 项失败：${details}`
+            : "保存失败：" + (r.error || details || "类型不匹配");
           await load({resetSettings: true});
           setTimeout(() => { saveMsg.value = ""; }, 6000);
           return;
@@ -2426,7 +2475,7 @@ createApp({
       showControls, togglePlay, seekBy, toggleMute, onVolumeInput, toggleInfo,
       toggleMenu, setRate, fmtRate, RATES, togglePip, pipSupported, currentMediaName,
       onProgressHover, clearProgressHover,
-      onStageClick, onSeekInput, onSeekEnd, onPlay, onPause, onWaiting, onCanPlay,
+      onStageClick, onSeekInput, onSeekEnd, onPlay, onPause, onWaiting, onCanPlay, onError,
       onProgress, onVolumeChange, onRateChange, progressPct, bufferedPct, rateLabel,
       switchMedia, repairFaststart,
       toggleFav, toggleDone, rename, remove, addDownload, downloadBusy, magnetBusyAdd, stopJob, jobBusy, jobClearing, clearFinished, jobLimit, showMoreJobs, toggleSub, subBusy, runSub, saveSettings,

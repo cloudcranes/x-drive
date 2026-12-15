@@ -366,7 +366,8 @@ async def discover_javbus(sub_id: str, cursor: str, client: httpx.AsyncClient | 
     prefix_mode = kind == "series" and looks_like_series_prefix(sub_id)
     page_start = max(1, int(page_start or 1))
     result = {"items": [], "cursor": cursor, "error": "", "seen": 0, "pages_done": 0,
-              "name": "", "caught_up": False, "next_page": 1, "exhausted": False}
+              "name": "", "caught_up": False, "next_page": 1, "exhausted": False,
+              "ok": True}
     effective_pages = (50 if (full_series and pages <= 2 and page_start == 1)
                        else max(1, pages))
     try:
@@ -435,6 +436,9 @@ async def discover_javbus(sub_id: str, cursor: str, client: httpx.AsyncClient | 
     except Exception as exc:
         log.warning("JavBus 发现订阅 %s 失败：%s", sub_id, exc)
         result["error"] = str(exc)[:200]
+        result["ok"] = False
+        # 请求失败时保留调用方给的起始页，别让断点续扫退回第 1 页重来
+        result["next_page"] = page_start
         return result
 
 
@@ -457,6 +461,26 @@ def pick_candidate(items: list[dict]) -> dict | None:
     return min(items, key=sources.rank)
 
 
+def _tried_key(value: str) -> str:
+    """统一 tried 与候选磁力的比较键：优先 infohash，退化到原串前 60 字。
+
+    backlog.note_tried 存的是 infohash，而不同站点的 magnet 查询参数不同；
+    直接比完整磁力永远对不上，死种会一遍遍被选中。旧数据里可能存的是
+    完整磁力或短 hash，这里一并规范成同一个键。
+    """
+    from . import xunleipan
+
+    value = (value or "").strip()
+    if not value:
+        return ""
+    btih = xunleipan.info_hash_of(value)
+    if btih:
+        return btih
+    if re.fullmatch(r"[0-9a-fA-F]{40}", value):
+        return value.lower()
+    return value[:60]
+
+
 def _choose(found: list[dict], code: str, max_size_gb: float,
             tried: list[str] | None,
             min_size_gb: float = 0,
@@ -472,7 +496,7 @@ def _choose(found: list[dict], code: str, max_size_gb: float,
     """
     if not found:
         return None, "还没有磁力"
-    tried_set = {t for t in (tried or []) if t}
+    tried_set = {_tried_key(t) for t in (tried or []) if t}
     usable = []
     too_big = 0
     too_small = 0
@@ -484,7 +508,7 @@ def _choose(found: list[dict], code: str, max_size_gb: float,
     ex_kws = [k.strip().upper() for k in re.split(r"[,，\s|/]+", exclude_keywords) if k.strip()] if exclude_keywords else []
 
     for m in found:
-        if m.get("magnet") in tried_set:
+        if _tried_key(m.get("magnet") or "") in tried_set:
             continue
         size_bytes = int(m.get("size_bytes") or (int(m.get("size_mb") or 0) * 1024 * 1024))
         size_gb = size_bytes / (1024 ** 3) if size_bytes else 0

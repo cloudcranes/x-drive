@@ -237,3 +237,19 @@ def test_candidates_count_reflects_usable_pool(fake_search):
                              tried=["magnet:?xt=urn:btih:a"]))
 
     assert item["candidates"] == 1
+
+
+def test_tried_infohash_skips_same_torrent_with_different_magnet_url(fake_search):
+    """backlog 存的是 infohash；同一资源换个站点链接也要跳过，不能重撞死种。"""
+    dead = "a" * 40
+    alive = "b" * 40
+    fake_search["items"]["SSIS-123"] = [
+        cand(f"magnet:?xt=urn:btih:{dead}&dn=dead&tr=udp://one",
+             size_gb=9, sub=True, hd=True, seeders=20),
+        cand(f"magnet:?xt=urn:btih:{alive}&dn=alive",
+             size_gb=1, seeders=1)]
+
+    item, why = asyncio.run(subscribe.fetch_best("SSIS-123", tried=[dead]))
+
+    assert item is not None, why
+    assert alive in item["magnet"], "死种的同 infohash 变体没有被跳过"

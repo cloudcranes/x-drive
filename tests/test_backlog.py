@@ -100,3 +100,13 @@ def test_counts_by_state():
     backlog.mark(data, "s", "E-2", backlog.QUEUED)
     tally = backlog.counts(data, "s")
     assert tally[backlog.PENDING] == 1 and tally[backlog.QUEUED] == 1
+
+
+def test_note_tried_uses_infohash_not_full_magnet():
+    """试过的磁力按 infohash 存：不同站点的同一资源链接串不同也要能去重。"""
+    data = {}
+    backlog.remember(data, "s", [item("H-1", "2020-01-01")], "2026-01-01")
+    h = "a" * 40
+    assert backlog.note_tried(
+        data, "s", "H-1", f"magnet:?xt=urn:btih:{h.upper()}&dn=SiteA&tr=udp://t") is True
+    assert backlog.tried_of(data, "s", "H-1") == [h]

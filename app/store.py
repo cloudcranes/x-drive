@@ -538,21 +538,33 @@ class Store:
         until = float(until or 0)
         if not job_id or until <= 0:
             raise ValueError("延期必须给出唤醒时间")
-        fields = dict(stage="deferred", error=(reason or "额度用尽，稍后重试")[:300],
-                      extra={**self.get(job_id).get("extra", {}), "defer_until": until})
+        # 单条 SQL 原子合并 extra：读整份 → 改写 → 写回 会覆盖另一个进程
+        # 刚写入的 cancel_requested / defer_until 等字段。
+        sql = (
+            "UPDATE jobs SET stage='deferred', error=?,"
+            " extra=json_set(CASE WHEN json_valid(extra) THEN extra ELSE '{}' END,"
+            " '$.defer_until', ?), updated_at=?"
+            " WHERE id=?")
+        params: tuple = (
+            (reason or "额度用尽，稍后重试")[:300], until, time.time(), job_id)
         if owner is not None:
-            return self.update_cas(job_id, owner, **fields)
-        self.update(job_id, **fields)
-        return True
+            sql += " AND exec_owner=?"
+            params += (owner,)
+        with self._lock, self._conn() as conn:
+            cur = conn.execute(sql, params)
+            return bool(cur.rowcount)
 
     def cancel_defer(self, job_id: str) -> bool:
         """取消延期：把唤醒时间抹掉并转终态，否则到期会被自动复活。"""
-        job = self.get(job_id)
-        if not job or job.get("stage") != "deferred":
+        with self._lock, self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET stage='cancelled', error='已取消延期',"
+                " extra=json_remove(CASE WHEN json_valid(extra) THEN extra ELSE '{}' END,"
+                " '$.defer_until'), updated_at=?"
+                " WHERE id=? AND stage='deferred'", (time.time(), job_id))
+            changed = bool(cur.rowcount)
+        if not changed:
             return False
-        extra = {k: v for k, v in (job.get("extra") or {}).items() if k != "defer_until"}
-        self.update(job_id, stage="cancelled", extra=extra,
-                    error="已取消延期")
         self.event(job_id, "cancelled", "已取消延期")
         return True
 
@@ -602,14 +614,17 @@ class Store:
         if not job_id:
             return False
         now = time.time() if now is None else now
+        marks = ",".join("?" * len(FINISHED))
+        # 阶段判断与写入合并成一条原子 UPDATE：先 SELECT 再 UPDATE 的窗口里
+        # 任务可能刚好结束，不能再把取消标记打到终态记录上。
         with self._lock, self._conn() as conn:
-            row = conn.execute("SELECT stage FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row or row["stage"] in FINISHED:
-                return False
-            conn.execute(
-                "UPDATE jobs SET extra=json_set(extra, '$.cancel_requested', ?),"
-                " updated_at=? WHERE id=?", (now, now, job_id))
-            return True
+            cur = conn.execute(
+                "UPDATE jobs SET"
+                " extra=json_set(CASE WHEN json_valid(extra) THEN extra ELSE '{}' END,"
+                " '$.cancel_requested', ?), updated_at=?"
+                f" WHERE id=? AND stage NOT IN ({marks})",
+                (now, now, job_id, *FINISHED))
+            return bool(cur.rowcount)
 
     def cancel_marked(self, job_id: str) -> bool:
         """这条任务是否已被请求取消（跨进程可见）。"""
@@ -629,20 +644,19 @@ class Store:
         """任务收尾时抹掉取消标记（否则重试会被自己上一次的取消卡住）。"""
         if not job_id:
             return False
+        sql = (
+            "UPDATE jobs SET"
+            " extra=json_remove(CASE WHEN json_valid(extra) THEN extra ELSE '{}' END,"
+            " '$.cancel_requested'), updated_at=?"
+            " WHERE id=?"
+            " AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.cancel_requested') END"
+            " IS NOT NULL")
+        params: tuple = (time.time(), job_id)
+        if owner is not None:
+            sql += " AND exec_owner=?"
+            params += (owner,)
         with self._lock, self._conn() as conn:
-            row = conn.execute("SELECT extra FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row:
-                return False
-            try:
-                extra = json.loads(row["extra"] or "{}")
-            except json.JSONDecodeError:
-                extra = {}
-            if extra.pop("cancel_requested", None) is None:
-                return False
-            cur = conn.execute("UPDATE jobs SET extra=?, updated_at=? WHERE id=?"
-                               + (" AND exec_owner=?" if owner is not None else ""),
-                               (json.dumps(extra), time.time(), job_id)
-                               + ((owner,) if owner is not None else ()))
+            cur = conn.execute(sql, params)
             return bool(cur.rowcount)
 
     # ------------------------------------------------------------ 执行者领取

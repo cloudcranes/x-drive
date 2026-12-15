@@ -234,3 +234,59 @@ def test_counts_groups_all_jobs_by_stage(tmp_path):
     s.update("a", stage="done")
     s.update("b", stage="done")
     assert s.counts() == {"done": 2, "queued": 1}
+
+
+def test_extra_json_updates_are_atomic_and_preserve_fields(tmp_path, monkeypatch):
+    """defer / cancel_defer / clear_cancel 不再整份读改写 extra，覆盖并发字段。"""
+    s = store.Store(str(tmp_path / "jobs.db"))
+    s.start("j1", "SSIS-1", "magnet:a")
+    s.update("j1", extra={"keep": "yes"})
+    orig_get = s.get
+
+    def forbidden(*a, **k):
+        raise AssertionError("extra 更新退回了读整份再写回的实现")
+
+    monkeypatch.setattr(s, "get", forbidden)
+    monkeypatch.setattr(s, "update", forbidden)
+    monkeypatch.setattr(s, "update_cas", forbidden)
+
+    until = time.time() + 3600
+    assert s.defer("j1", until, "额度用尽") is True
+    job = orig_get("j1")
+    assert job["extra"] == {"keep": "yes", "defer_until": until}
+
+    assert s.request_cancel("j1") is True
+    job = orig_get("j1")
+    assert job["extra"]["keep"] == "yes"
+    assert job["extra"]["defer_until"] == until
+    assert job["extra"]["cancel_requested"]
+
+    assert s.clear_cancel("j1") is True
+    job = orig_get("j1")
+    assert "cancel_requested" not in job["extra"]
+    assert job["extra"] == {"keep": "yes", "defer_until": until}
+
+    assert s.cancel_defer("j1") is True
+    job = orig_get("j1")
+    assert job["stage"] == "cancelled"
+    assert "defer_until" not in job["extra"]
+    assert job["extra"]["keep"] == "yes"
+
+
+def test_request_cancel_is_single_conditional_update(tmp_path, monkeypatch):
+    """取消标记必须用一条带阶段条件的 UPDATE，不能先 SELECT 再无条件写。"""
+    s = store.Store(str(tmp_path / "jobs.db"))
+    s.start("j1", "SSIS-1", "magnet:a")
+    statements = []
+    orig_connect = store.sqlite3.connect
+
+    def tracing_connect(*a, **k):
+        conn = orig_connect(*a, **k)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(store.sqlite3, "connect", tracing_connect)
+    assert s.request_cancel("j1") is True
+    sql = "\n".join(statements)
+    assert "SELECT stage FROM jobs" not in sql
+    assert "UPDATE jobs" in sql and "stage NOT IN" in sql

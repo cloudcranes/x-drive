@@ -59,3 +59,12 @@ def test_watch_ignores_unknown_and_bad_records(env):
     assert env.watch_update("", pos=1, dur=2) == {}
     env.STORE.state_put({"watch": {"BAD": "nope"}})
     assert "BAD" not in env.watch_view()
+
+
+def test_progress_without_done_keeps_manual_done(env):
+    """不带 done 的进度保存（暂停/拖动/关闭）不能清掉手动标记的已看。"""
+    env.watch_update("TCHB-029", pos=100, dur=100, done=True)
+    out = env.watch_update("TCHB-029", pos=10, dur=100)
+    assert out["done"] is True
+    assert out["pct"] == 100
+    assert out["pos"] == 100

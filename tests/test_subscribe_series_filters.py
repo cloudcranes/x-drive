@@ -218,3 +218,39 @@ def test_run_subscriptions_with_item_keywords_filter(subs_env, monkeypatch):
     assert todo[key]["MATCH-1"]["state"] == backlog.QUEUED
     assert todo[key]["SKIP-VR"]["state"] == backlog.SKIPPED
     assert todo[key]["SKIP-RAW"]["state"] == backlog.SKIPPED
+
+
+def test_full_series_error_does_not_reset_backfill_page(subs_env, monkeypatch):
+    """发现失败保持原断点；成功返回 next_page 才推进。"""
+    res = web.add_sub("series4", kind="series", filters={"full_series": True})
+    key = res["sub"]["key"]
+    data = web.subs_load()
+    data[key]["backfill_page"] = 4
+    web.subs_save(data)
+
+    calls = []
+
+    async def failing_discover(sub_id, cursor, client=None, kind="actor", pages=2,
+                               full_series=False, page_start=1, use_cache=False):
+        calls.append(page_start)
+        return {"items": [], "cursor": cursor, "error": "网络错误", "seen": 0,
+                "pages_done": 0, "name": "", "caught_up": False, "next_page": 1,
+                "exhausted": False, "ok": False}
+
+    monkeypatch.setattr(subscribe, "discover_javbus", failing_discover)
+    web.run_subscriptions(only=key)
+    assert calls[-1] == 4
+    assert web.subs_load()[key]["backfill_page"] == 4, \
+        "请求失败不能把回填断点重置为第 1 页"
+
+    async def ok_discover(sub_id, cursor, client=None, kind="actor", pages=2,
+                          full_series=False, page_start=1, use_cache=False):
+        calls.append(page_start)
+        return {"items": [], "cursor": cursor, "error": "", "seen": 1,
+                "pages_done": 1, "name": "", "caught_up": False, "next_page": 7,
+                "exhausted": False, "ok": True}
+
+    monkeypatch.setattr(subscribe, "discover_javbus", ok_discover)
+    web.run_subscriptions(only=key)
+    assert calls[-1] == 4
+    assert web.subs_load()[key]["backfill_page"] == 7

@@ -176,3 +176,95 @@ def test_fetch_whole_checks_cancel(tmp_path):
     with pytest.raises(fastfetch.FetchError):
         fastfetch.fetch(url, dest, cancel_check=lambda: True)
     httpd.shutdown()
+
+
+def test_probe_rejects_wrong_content_range(tmp_path):
+    """探测响应起点不是 0 时不能当作支持 Range。"""
+    class _BadRange(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 5-6/100")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"xx")
+
+    httpd = HTTPServer(("127.0.0.1", 0), _BadRange)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/bad.bin"
+        assert fastfetch._supports_range(url, 2) == (False, 0)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_fetch_rejects_mismatched_content_range(tmp_path):
+    """分段响应的总大小与探测不符：必须失败，不能把错位字节拼成成品。"""
+    class _BadRange(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range", "")
+            if rng == "bytes=0-1":
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 0-1/100000")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ab")
+                return
+            start, end = int(rng[6:].split("-")[0]), int(rng[6:].split("-")[1])
+            n = end - start + 1
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/200000")
+            self.send_header("Content-Length", str(n))
+            self.end_headers()
+            self.wfile.write(b"x" * n)
+
+    httpd = HTTPServer(("127.0.0.1", 0), _BadRange)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/bad.bin"
+        with pytest.raises(fastfetch.FetchError):
+            fastfetch.fetch(url, tmp_path / "out.bin", concurrency=1,
+                            chunk=50_000, retries=1)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_fetch_rejects_short_range_eof_even_with_truncated_file(tmp_path):
+    """分段提前 EOF：truncate 撑出的文件大小正常也不能放行（否则留下零洞）。"""
+    class _Short(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range", "")
+            if rng == "bytes=0-1":
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 0-1/100000")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ab")
+                return
+            # 声明整段范围，却不给 Content-Length 且只发一半就断开
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 0-99999/100000")
+            self.end_headers()
+            self.wfile.write(b"z" * 50_000)
+            self.close_connection = True
+
+    httpd = HTTPServer(("127.0.0.1", 0), _Short)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/short.bin"
+        dest = tmp_path / "out.bin"
+        with pytest.raises(fastfetch.FetchError):
+            fastfetch.fetch(url, dest, concurrency=1, chunk=100_000, retries=1)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

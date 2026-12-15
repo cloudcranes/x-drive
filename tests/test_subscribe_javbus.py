@@ -249,3 +249,16 @@ def test_prefix_cache_hits_without_network(monkeypatch):
                                           pages=2, use_cache=True))
     assert (("TCHB", 1) not in calls), calls
     subscribe.clear_prefix_cache()
+
+
+def test_full_series_failure_marks_not_ok_and_keeps_page(monkeypatch):
+    """全量回填请求异常时不能把断点续扫的 next_page 退回第 1 页。"""
+    async def boom(*a, **k):
+        raise RuntimeError("net down")
+
+    monkeypatch.setattr(javbus, "list_movies", boom)
+    out = asyncio.run(subscribe.discover_javbus(
+        "s_x", "", kind="series", full_series=True, pages=3, page_start=4))
+    assert out["ok"] is False
+    assert out["next_page"] == 4
+    assert "net down" in out["error"]
