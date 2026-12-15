@@ -444,3 +444,50 @@ def test_m2ts_is_recognized_as_video():
     plan = cloudorganize.plan("seed", [F("movie.m2ts", 8_000_000_000)],
                               folder_code="X-3")
     assert plan.move == ["movie.m2ts"]
+
+
+def test_extension_tie_break_prefers_larger_main_video():
+    """不同扩展名各一个时按体积选主体，不能被字典序把样片选成正片。"""
+    files = [F("movie.mkv", 4_000_000_000), F("sample.mp4", 20_000_000)]
+    plan = cloudorganize.plan("ABC-123", files)
+    assert plan.move == ["movie.mkv"]
+    assert plan.drop == ["sample.mp4"], "正片不能被放进清理列表"
+
+
+def test_apply_rolls_back_when_size_verification_fails():
+    """核验大小不符时要搬回已移动文件，不能留下半套归档。"""
+    cloud = FakeCloud({"inbox/A-1/a.mp4": 10, "inbox/A-1/b.mp4": 20})
+    plan = cloudorganize.plan("A-1", cloudorganize_measure(cloud, "A-1"))
+    original = cloud.list_files
+
+    def wrong_size(path):
+        entries = original(path)
+        if path == "archive/A-1":
+            for entry in entries:
+                if entry.name == "A-1-2.mp4":
+                    entry.size = 999
+        return entries
+
+    cloud.list_files = wrong_size
+    with pytest.raises(OrganizeError, match="大小不符"):
+        cloudorganize.apply(cloud, "inbox", plan, "A-1", dst_root="archive")
+
+    assert cloud.files == {"inbox/A-1/a.mp4": 10, "inbox/A-1/b.mp4": 20}
+
+
+def test_apply_rolls_back_when_verification_listing_fails():
+    """核验列目录失败也要回滚，不能把文件留在目标目录里。"""
+    cloud = FakeCloud({"inbox/A-1/a.mp4": 10})
+    plan = cloudorganize.plan("A-1", cloudorganize_measure(cloud, "A-1"))
+    original = cloud.list_files
+
+    def fail_target(path):
+        if path == "archive/A-1":
+            raise RuntimeError("列表读取失败")
+        return original(path)
+
+    cloud.list_files = fail_target
+    with pytest.raises(OrganizeError, match="核验目标目录失败"):
+        cloudorganize.apply(cloud, "inbox", plan, "A-1", dst_root="archive")
+
+    assert cloud.files == {"inbox/A-1/a.mp4": 10}

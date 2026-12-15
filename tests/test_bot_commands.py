@@ -331,3 +331,58 @@ def test_message_unauthorized_reply_does_not_leak_id(tmp_path):
     assert sent == ["⛔ 未授权。"], sent
     assert "987654321" not in sent[0]
     assert "ALLOWED_USER_IDS" not in sent[0]
+
+
+def test_build_application_uses_concurrent_updates(tmp_path):
+    """PTB 默认一次只处理一个更新，长任务会把命令全堵死；并发数要高于下载并发。"""
+    import dataclasses
+    cfg = dataclasses.replace(cfg_for(tmp_path), concurrency=4)
+    app = main.build_application(cfg)
+    max_updates = app._update_processor.max_concurrent_updates
+    assert max_updates >= 4
+    assert max_updates > cfg.concurrency
+
+
+def test_delete_preserves_concurrent_web_state(tmp_path, monkeypatch):
+    """/del 不能拿启动时的旧内存 state 整份写回，覆盖 Web 同时归档的新记录。"""
+    from app import core
+
+    cfg = cfg_for(tmp_path)
+    stale_record = {
+        "code": "SSIS-123", "backend": "clouddrive2",
+        "path": "clouddrive2:dest/SSIS-123", "rel": "dest/SSIS-123",
+        "files": ["SSIS-123.mp4"],
+    }
+    web_record = {
+        "code": "SSIS-456", "backend": "clouddrive2",
+        "path": "clouddrive2:dest/SSIS-456", "rel": "dest/SSIS-456",
+        "files": ["SSIS-456.mp4"],
+    }
+    core.save_state(cfg.state_path, {"SSIS-123": stale_record, "SSIS-456": web_record})
+    memory = {"SSIS-123": stale_record}          # bot 启动时加载的旧镜像
+
+    purged = []
+    backend = SimpleNamespace(
+        kind="clouddrive2", purge=lambda rel: purged.append(rel) or "已删除")
+    monkeypatch.setattr(main.storage, "get", lambda: backend)
+    sent = []
+
+    async def reply_text(text, **kw):
+        sent.append(text)
+        return SimpleNamespace()
+
+    msg = SimpleNamespace(reply_text=reply_text, chat_id=7, text="")
+    update = SimpleNamespace(effective_message=msg,
+                             effective_user=SimpleNamespace(id=1))
+    ctx = SimpleNamespace(args=["SSIS-123", "--yes"], application=SimpleNamespace(
+        bot_data={"cfg": cfg, "state": memory}))
+
+    asyncio.run(main.on_delete(update, ctx))
+
+    disk = core.load_state(cfg.state_path)
+    assert purged == ["dest/SSIS-123"]
+    assert "SSIS-123" not in disk
+    assert disk["SSIS-456"] == web_record, "Web 同时归档的记录不能被旧 state 覆盖"
+    assert "SSIS-123" not in memory
+    assert memory["SSIS-456"] == web_record, "bot 内存镜像要同步最新状态"
+    assert "已删除" in sent[-1]

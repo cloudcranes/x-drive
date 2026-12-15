@@ -194,7 +194,7 @@ def newcomers(before: dict, now: dict) -> list[str]:
 async def wait_landing(backend, inbox: str, before: dict, *,
                        poll: float = DEFAULT_POLL, timeout: float = DEFAULT_TIMEOUT,
                        stable: int = DEFAULT_STABLE,
-                       progress=None, cancel_check=None,
+                       progress=None, cancel_check=None, lease_check=None,
                        source: str = "", submitted_at: float = 0.0) -> list[Landing]:
     """等 inbox 里出现新条目并稳定下来，返回所有已稳定的新条目。
 
@@ -221,6 +221,8 @@ async def wait_landing(backend, inbox: str, before: dict, *,
     rounds = 0
     while True:
         rounds += 1
+        if lease_check is not None:
+            lease_check()
         if cancel_check and cancel_check():
             raise LandingTimeout("已停止")
 
@@ -271,23 +273,27 @@ async def wait_landing(backend, inbox: str, before: dict, *,
                 log.info("云添加 %s 体量又变了（第 %d 轮），撤销稳定重新等", name, rounds)
                 settled.pop(name, None)
         if progress:
+            snapshot = {name: {"count": items[name]["count"], "bytes": items[name]["bytes"]}
+                        for name in known if name in items}
+            # 兼容现有 progress 签名 (snapshot, rounds) 以及带 percent 参数的扩展。
+            # 只对「签名不匹配」的 TypeError 回退；回调内部抛出的取消/失租等异常
+            # 必须继续向上冒泡，不能被当成展示失败吞掉。
+            extra_kwargs = {"percent": off_state.progress} if off_state.found else {}
             try:
-                # 兼容现有 progress 签名 (snapshot, rounds) 以及带 percent 参数的扩展
-                extra_kwargs = {"percent": off_state.progress} if off_state.found else {}
-                try:
-                    progress({name: {"count": items[name]["count"], "bytes": items[name]["bytes"]}
-                              for name in known if name in items}, rounds, **extra_kwargs)
-                except TypeError:
-                    progress({name: {"count": items[name]["count"], "bytes": items[name]["bytes"]}
-                              for name in known if name in items}, rounds)
-            except Exception:                   # noqa: BLE001 进度只是展示
-                pass
+                progress(snapshot, rounds, **extra_kwargs)
+            except TypeError:
+                progress(snapshot, rounds)
         # 放行条件：所有已知条目都已（重新）稳定，且连续稳定轮次没有新名字（或迅雷已确认全部完成）
         if settled and len(settled) == len(known) and (off_state.is_complete or quiet >= need_rounds):
             return sorted(settled.values(), key=lambda x: x.folder)
         if loop.time() > deadline:
             if settled:
-                return sorted(settled.values(), key=lambda x: x.folder)
+                pending_names = sorted(known - set(settled))
+                detail = (f"未稳定：{'、'.join(pending_names[:5])}"
+                          if pending_names else "目录仍在变化或稳定轮次不足")
+                raise LandingTimeout(
+                    f"等待落地超时（{int(timeout)}s）：{inbox} 只有 "
+                    f"{len(settled)}/{len(known)} 项已稳定，{detail}")
             raise LandingTimeout(
                 f"等待落地超时（{int(timeout)}s）：接口接受了链接，但 {inbox} 里"
                 f"始终没有出现新内容 —— 迅雷侧可能没接收（链接无效 / 无源 / 空间不足）")

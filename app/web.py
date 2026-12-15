@@ -4724,19 +4724,31 @@ class Handler(BaseHTTPRequestHandler):
         rng = self.headers.get("Range")
         if rng:
             headers["Range"] = rng
+        head_only = bool(getattr(self, "_head_only", False))
+        headers_sent = False
         try:
-            req = urllib.request.Request(url, headers=headers)
+            req = urllib.request.Request(
+                url, headers=headers, method="HEAD" if head_only else None)
             with urllib.request.urlopen(req, timeout=VIDEO_TIMEOUT) as resp:
+                headers_sent = True
                 self.send_response(resp.status)
                 ctype = resp.headers.get("Content-Type") or "video/mp4"
                 self.send_header("Content-Type", ctype)
-                for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                for name in ("Content-Length", "Content-Range"):
                     val = resp.headers.get(name)
                     if val:
                         self.send_header(name, val)
-                if not resp.headers.get("Accept-Ranges"):
-                    self.send_header("Accept-Ranges", "bytes")
+                accept_ranges = resp.headers.get("Accept-Ranges")
+                if accept_ranges:
+                    self.send_header("Accept-Ranges", accept_ranges)
+                if not resp.headers.get("Content-Length"):
+                    # 上游没给长度（如 chunked）：HTTP/1.1 长连接下客户端无法
+                    # 判断响应结束，必须声明关闭连接。
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 self.end_headers()
+                if head_only:
+                    return
                 # 分块转发：一次读满一帧就写出去，不把整个文件读进内存
                 while True:
                     chunk = resp.read(VIDEO_CHUNK)
@@ -4745,13 +4757,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
         except urllib.error.HTTPError as exc:
             # 上游的 403/404 之类原样回：Range 越界（416）也要如实告诉浏览器
-            body = exc.read()[:200] if hasattr(exc, "read") else b""
+            if headers_sent:
+                log.warning("视频代理上游在传输中返回 HTTP 错误：%s", exc)
+                self.close_connection = True
+                return
+            try:
+                body = exc.read()[:200]
+            except Exception:                   # noqa: BLE001
+                body = b""
             try:
                 self.send_response(exc.code)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if not head_only:
+                    self.wfile.write(body)
             except OSError:
                 pass            # 浏览器已经走了 —— 不用管
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -4761,6 +4781,10 @@ class Handler(BaseHTTPRequestHandler):
             log.info("视频代理：浏览器中断了传输（拖动进度条属正常）：%s", exc)
         except Exception as exc:
             log.warning("视频代理失败：%s", exc)
+            if headers_sent:
+                # 响应头已经发出，再写第二个 HTTP 响应会把连接帧搞坏
+                self.close_connection = True
+                return
             try:
                 self._send(502, f"proxy failed: {exc}".encode(),
                            "text/plain; charset=utf-8")

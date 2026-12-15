@@ -195,16 +195,20 @@ async def movie(number: str, provider: str = "",
     该路由在 v1.4.0 上实测报 `provider not found`，留着只为兼容别的版本。
     """
     own = client is None
-    c = client or _client()
+    c = None
     try:
+        c = client or _client()
         found = await search(number, provider, client=c)
         for item in found:
             rec = normalize(item)
             if matches(number, rec):
                 return rec
         if found:
-            # 有结果但番号不符：交给调用方判断，不擅自取第一条
-            return normalize(found[0])
+            # 有结果但没有精确匹配：相似番号的元数据不能挂到本片上，
+            # 否则 scrape 会把别的片的标题/封面写进缓存。
+            log.info("MetaTube 搜索 %s 没有精确匹配（返回 %d 条相近结果）",
+                     number, len(found))
+            return {}
         if not fallback:
             return {}
         prov = provider or ""
@@ -218,7 +222,7 @@ async def movie(number: str, provider: str = "",
         log.info("MetaTube 查询 %s 失败：%s", number, exc)
         return {}
     finally:
-        if own:
+        if own and c is not None:
             await c.aclose()
 
 
@@ -232,6 +236,12 @@ async def scrape(code: str, provider: str = "",
     cached = cache_get(code)
     fresh = await movie(code, provider, client=client)
     if not fresh:
+        return cached
+    if not matches(code, fresh):
+        # 不匹配的结果既不能合并，也不能写缓存（否则下次 matches 会被
+        # 我们改写的 code 骗过，错误元数据永久留存）。
+        log.warning("MetaTube 返回的番号 %s 与请求 %s 不符，已丢弃",
+                    fresh.get("code") or "?", code)
         return cached
     merged = {**cached}
     for key, value in fresh.items():

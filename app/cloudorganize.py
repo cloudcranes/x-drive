@@ -136,8 +136,18 @@ def _pick_by_structure(items: list[dict]) -> list[dict]:
     by_ext: dict[str, list[dict]] = {}
     for f in items:
         by_ext.setdefault(_suffix(str(f.get("name") or "")), []).append(f)
-    # 取最大的那一组（同扩展名的才算同类）
-    ext, group = max(by_ext.items(), key=lambda kv: (len(kv[1]), kv[0]))
+    # 取体积最大的那一组（同扩展名的才算同类）。
+    # 不能按扩展名字符串决胜：`movie.mkv` + `sample.mp4` 各一个时，
+    # 字典序会选中 mp4 样片，把正片放进 drop 后续清掉。
+    ext, group = max(
+        by_ext.items(),
+        key=lambda kv: (
+            sum(int(f.get("size") or 0) for f in kv[1]),
+            max(int(f.get("size") or 0) for f in kv[1]),
+            len(kv[1]),
+            kv[0],
+        ),
+    )
     if len(group) == 1:
         return list(group)
     # 同扩展名的多个文件，默认**全留** —— 多集/图包/分卷都比「主体+样片」常见。
@@ -370,9 +380,10 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
     # 已存在的目录再失败 —— **死循环**（cloud_submit 只在成功后才清）。
     repeated: list[str] = []
     for old, new in mapping:
+        if old == new and src == dst:
+            continue                             # 本来就在目标位置，不需要搬，也不参与回滚
         try:
-            if old != new or src != dst:
-                backend.move_file(f"{src}/{old}", f"{dst}/{new}")
+            backend.move_file(f"{src}/{old}", f"{dst}/{new}")
         except Exception as exc:                # noqa: BLE001
             if _is_already_archived(backend, dst, new, old, plan_obj):
                 # 目标里已经有同样的文件了：这次是重复下载，源文件是冗余
@@ -384,16 +395,21 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
 
     # 回读核验：目标目录里的每个文件，名字与大小都要对得上。
     # 不核验就记账，曾经出现过「云端没有/不完整，站内却显示已归档」的假账。
+    # 核验失败同样要把已搬走的文件搬回源目录，避免留下半套归档且重试卡在
+    # 「目标已存在」。
     files_out: list[str] = []
     try:
         actual = {str(e.name): int(e.size or 0) for e in backend.list_files(dst)}
     except Exception as exc:
+        _rollback(backend, moved, dst, src)
         raise OrganizeError(f"核验目标目录失败（列 {dst} 出错）：{exc}") from exc
     for old, new in mapping:
         if new not in actual:
+            _rollback(backend, moved, dst, src)
             raise OrganizeError(f"核验失败：{dst}/{new} 不在目标目录里")
         want_size = int(plan_obj.sizes.get(old) or 0)
         if want_size and actual[new] != want_size:
+            _rollback(backend, moved, dst, src)
             raise OrganizeError(
                 f"核验失败：{new} 大小不符（远端 {actual[new]}，落地时 {want_size}）")
         files_out.append(new)

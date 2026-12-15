@@ -119,6 +119,7 @@ async def wait_landing(backend, my_inbox: str, before: dict, source: str, *,
         stable=int(get("CLOUD_LAND_STABLE") or 3),
         progress=on_progress,
         cancel_check=check_cancel,
+        lease_check=lease_check,
         source=source,
         submitted_at=submitted_at)
 

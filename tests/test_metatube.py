@@ -121,3 +121,43 @@ def test_movie_prefers_matching_number(monkeypatch):
     monkeypatch.setattr(metatube, "search", fake_search)
     import asyncio
     assert asyncio.run(metatube.movie("SSIS-12"))["title"] == "对"
+
+
+def test_movie_rejects_search_without_exact_match(monkeypatch):
+    """搜索只返回相似番号时不能取第一条当成本片。"""
+    async def fake_search(query, provider="", client=None):
+        return [{"number": "SSIS-124", "title": "别的片"}]
+
+    monkeypatch.setattr(metatube, "search", fake_search)
+    import asyncio
+    assert asyncio.run(metatube.movie("SSIS-123", fallback=False)) == {}
+
+
+def test_scrape_mismatched_fresh_is_not_cached(tmp_path, monkeypatch):
+    """movie 返回不匹配番号时不能合并进结果或写缓存。"""
+    monkeypatch.setattr(metatube, "CACHE_DIR", str(tmp_path))
+
+    async def fake_movie(code, provider="", client=None):
+        return {"code": "SSIS-124", "title": "错", "actors": ["X"]}
+
+    monkeypatch.setattr(metatube, "movie", fake_movie)
+    import asyncio
+    out = asyncio.run(metatube.scrape("SSIS-123"))
+    assert out == {}
+    assert metatube.cache_get("SSIS-123") == {}
+
+
+def test_scrape_mismatched_fresh_keeps_existing_cache(tmp_path, monkeypatch):
+    """不匹配的新结果不能覆盖缓存里已有的正确元数据。"""
+    monkeypatch.setattr(metatube, "CACHE_DIR", str(tmp_path))
+    metatube.cache_put("SSIS-123", {"code": "SSIS-123", "title": "正确"})
+
+    async def fake_movie(code, provider="", client=None):
+        return {"code": "SSIS-124", "title": "错", "actors": ["X"]}
+
+    monkeypatch.setattr(metatube, "movie", fake_movie)
+    import asyncio
+    out = asyncio.run(metatube.scrape("SSIS-123"))
+    assert out["title"] == "正确"
+    assert "actors" not in out
+    assert metatube.cache_get("SSIS-123")["title"] == "正确"

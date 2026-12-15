@@ -229,6 +229,7 @@ form.addEventListener("submit", async e => {
       failStreak += 1;
       if (failStreak >= 3) { fail("失败次数过多，请稍后重试"); lockFor(Math.min(60, 5 * failStreak)); return; }
       fail(data.error || "账号或密码不正确"); p.select();
+      reset("进入控制台");
     }
     else { reset("进入控制台"); fail("服务返回 " + res.status + "，请稍后重试"); }
   } catch (e2) {

@@ -888,7 +888,11 @@ async def on_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not target_code:
         await message.reply_text("用法：`/del <番号>`，确认执行加 `--yes`")
         return
-    state: dict = ctx.application.bot_data["state"]
+    memory_state: dict = ctx.application.bot_data["state"]
+    # Web 与 bot 是两个进程：启动时加载的 state 可能已被网页端改过，
+    # 不能拿旧内存镜像判断或整份写回。状态文件存在时以磁盘最新内容为准；
+    # 未落盘时（首次运行或只注入内存状态）退回内存表。
+    state: dict = core.load_state(cfg.state_path) if os.path.exists(cfg.state_path) else memory_state
     # key 与归档/去重同源（codes.key）：`/del MIMK-267ch` 也要能命中
     # 归档时落下的 `MIMK-267`。旧的 normalize 只会大写，解不了 ch 后缀。
     key = codes.safe_folder(codes.key(target_code))
@@ -914,8 +918,14 @@ async def on_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     except (ValueError, storage.StorageError) as exc:
         await message.reply_text(f"❌ 删除中止：{str(exc)[:300]}")
         return
-    state.pop(key, None)
-    core.save_state(cfg.state_path, state)
+    if os.path.exists(cfg.state_path):
+        fresh = core.remove_state(cfg.state_path, key)
+    else:
+        fresh = dict(state)
+        fresh.pop(key, None)
+    # 同步内存镜像（原地更新，避免其他地方还持有旧 dict）
+    memory_state.clear()
+    memory_state.update(fresh)
     await message.reply_text(f"🗑 已删除 {key}（{backend.kind}：{receipt}）")
 
 
@@ -1405,6 +1415,21 @@ async def self_check(cfg: Config) -> bool:
     return ok
 
 
+def build_application(cfg: Config, shutdown=None) -> Application:
+    """构建 PTB Application：更新处理并发数要高于下载并发，避免命令被长任务堵死。"""
+    builder = (
+        Application.builder()
+        .token(cfg.token)
+        .read_timeout(30)
+        .connect_timeout(20)
+        .concurrent_updates(max(4, int(cfg.concurrency) + 2))
+        .post_init(bootstrap)
+    )
+    if shutdown is not None:
+        builder = builder.post_shutdown(shutdown)
+    return builder.build()
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -1432,15 +1457,7 @@ def main() -> None:
     async def shutdown(application: Application) -> None:
         await application.bot_data["http"].aclose()
 
-    app = (
-        Application.builder()
-        .token(cfg.token)
-        .read_timeout(30)
-        .connect_timeout(20)
-        .post_shutdown(shutdown)
-        .post_init(bootstrap)
-        .build()
-    )
+    app = build_application(cfg, shutdown)
     Path(cfg.pending_dir).mkdir(parents=True, exist_ok=True)
     app.bot_data.update(
         cfg=cfg,

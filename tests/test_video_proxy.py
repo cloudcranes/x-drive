@@ -139,3 +139,119 @@ def test_video_proxy_rejects_non_whitelisted_url(monkeypatch):
 
     assert sent.get("status") == 400
     assert called == [], "白名单外的地址不许发请求"
+
+
+def test_video_proxy_head_sends_headers_without_body(monkeypatch):
+    """HEAD 要返回长度等响应头，但不能转发视频体。"""
+    class FakeResp:
+        status = 200
+        headers = {"Content-Type": "video/mp4", "Content-Length": "262144",
+                   "Accept-Ranges": "bytes"}
+
+        def read(self, n=-1):
+            raise AssertionError("HEAD 不应读取响应体")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["method"] = req.get_method()
+        return FakeResp()
+
+    monkeypatch.setattr(web.urllib.request, "urlopen", fake_urlopen)
+    sent = {}
+    handler = web.Handler.__new__(web.Handler)
+    handler.headers = {}
+    handler._head_only = True
+    handler.wfile = type("W", (), {"write": lambda self, d: sent.__setitem__(
+        "body", sent.get("body", b"") + d)})()
+    handler.send_response = lambda code: sent.setdefault("status", code)
+    handler.send_header = lambda k, v: sent.setdefault("headers", {}).__setitem__(k, v)
+    handler.end_headers = lambda: None
+
+    handler._proxy_video({"u": ["http://127.0.0.1/a.mp4"]})
+
+    assert seen.get("method") == "HEAD", "HEAD 请求不应向上游发 GET"
+    assert sent.get("status") == 200
+    assert sent.get("headers", {}).get("Content-Length") == "262144"
+    assert "body" not in sent, "HEAD 不能写响应体"
+
+
+def test_video_proxy_midstream_error_does_not_write_second_response(monkeypatch):
+    """响应头已发出后读上游失败：只断开连接，不能在同一连接再写 502。"""
+    class FakeResp:
+        status = 206
+        headers = {"Content-Type": "video/mp4", "Content-Length": "1024",
+                   "Content-Range": "bytes 0-1023/262144",
+                   "Accept-Ranges": "bytes"}
+
+        def read(self, n=-1):
+            raise RuntimeError("upstream reset")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(web.urllib.request, "urlopen",
+                        lambda req, timeout=None: FakeResp())
+    sent = {"statuses": [], "send_calls": 0}
+    handler = web.Handler.__new__(web.Handler)
+    handler.headers = {}
+    handler.wfile = type("W", (), {"write": lambda self, d: None})()
+    handler.send_response = lambda code: sent["statuses"].append(code)
+    handler.send_header = lambda k, v: None
+    handler.end_headers = lambda: None
+
+    def fake_send(code, body, ctype, extra=None):
+        sent["send_calls"] += 1
+
+    handler._send = fake_send
+    handler._proxy_video({"u": ["http://127.0.0.1/a.mp4"]})
+
+    assert sent["statuses"] == [206]
+    assert sent["send_calls"] == 0, "不能在已发响应后再写第二个 HTTP 响应"
+    assert handler.close_connection is True
+
+
+def test_video_proxy_without_upstream_length_closes_connection(monkeypatch):
+    """上游没给 Content-Length 时不能伪装成固定长度长连接。"""
+    class FakeResp:
+        status = 200
+        headers = {"Content-Type": "video/mp4"}
+
+        def __init__(self):
+            self.chunks = [b"abc"]
+
+        def read(self, n=-1):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(web.urllib.request, "urlopen",
+                        lambda req, timeout=None: FakeResp())
+    sent = {}
+    handler = web.Handler.__new__(web.Handler)
+    handler.headers = {}
+    handler.wfile = type("W", (), {"write": lambda self, d: sent.__setitem__(
+        "body", sent.get("body", b"") + d)})()
+    handler.send_response = lambda code: sent.setdefault("status", code)
+    handler.send_header = lambda k, v: sent.setdefault("headers", {}).__setitem__(k, v)
+    handler.end_headers = lambda: None
+
+    handler._proxy_video({"u": ["http://127.0.0.1/a.mp4"]})
+
+    assert sent["headers"].get("Connection") == "close"
+    assert "Accept-Ranges" not in sent["headers"], "上游没声明时不能编造支持 Range"
+    assert sent["body"] == b"abc"
+    assert handler.close_connection is True

@@ -131,3 +131,12 @@ def update_state(path: str, updates: dict) -> dict:
         state.update(updates)
         save_state(path, state)
         return state
+
+
+def remove_state(path: str, key: str) -> dict:
+    """原子删除一条记录：加锁读最新状态 → 删键 → 写回，保留其它进程的改动。"""
+    with _locked(path):
+        state = load_state(path)
+        state.pop(key, None)
+        save_state(path, state)
+        return state

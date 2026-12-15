@@ -336,3 +336,79 @@ def test_fast_release_when_offline_complete(monkeypatch):
     assert len(landed) == 1
     assert landed[0].folder == "MIMK-288"
     assert landed[0].rounds == 1, "迅雷已完成时第 1 轮即放行，不必等满 stable=5 轮"
+
+
+def test_timeout_does_not_return_partial_settled(monkeypatch):
+    """超时时只稳定了一部分 → 报错，不能把部分清单当成功交给清理。"""
+    calls = {"n": 0}
+
+    def fake_measure(backend, inbox):
+        n = calls["n"]
+        calls["n"] += 1
+        return {
+            "A-1": {"files": [{"name": "a.mp4", "size": 10}], "count": 1, "bytes": 10},
+            "B-1": {"files": [{"name": "b.mp4", "size": n + 1}],
+                    "count": 1, "bytes": n + 1},
+        }
+
+    monkeypatch.setattr(cloudingest, "measure", fake_measure)
+    with pytest.raises(LandingTimeout) as err:
+        asyncio.run(cloudingest.wait_landing(
+            object(), "inbox", {}, poll=0.01, timeout=0.06, stable=2))
+    assert "1/2" in str(err.value)
+    assert "B-1" in str(err.value)
+
+
+def test_progress_exception_is_not_swallowed():
+    """进度回调里的取消/失租异常必须冒泡，不能被当成展示失败吞掉。"""
+    b = FakeBackend()
+    b.script = [{"X-1": {"a.mp4": 10}}] * 3
+
+    class Abort(RuntimeError):
+        pass
+
+    def progress(snapshot, rounds, **kw):
+        raise Abort("取消/失租")
+
+    with pytest.raises(Abort, match="取消/失租"):
+        asyncio.run(cloudingest.wait_landing(
+            b, "inbox", {}, poll=0.01, timeout=0.5, stable=2, progress=progress))
+
+
+def test_lease_check_failure_propagates():
+    """轮询期间租约丢失要立刻停手。"""
+    class Lost(RuntimeError):
+        pass
+
+    calls = []
+
+    def lease_check():
+        calls.append(1)
+        raise Lost("租约丢失")
+
+    with pytest.raises(Lost, match="租约丢失"):
+        asyncio.run(cloudingest.wait_landing(
+            FakeBackend(), "inbox", {}, poll=0.01, timeout=0.5,
+            lease_check=lease_check))
+    assert calls == [1]
+
+
+def test_cloudadd_forwards_lease_check(monkeypatch):
+    """cloudadd 的包装层不能丢掉 lease_check。"""
+    from app import cloudadd
+
+    captured = {}
+
+    async def fake_wait(backend, inbox, before, **kw):
+        captured.update(kw)
+        return []
+
+    monkeypatch.setattr(cloudadd.cloudingest, "wait_landing", fake_wait)
+    values = {"CLOUD_POLL": 0.01, "CLOUD_LAND_TIMEOUT": 1, "CLOUD_LAND_STABLE": 1}
+    lease = lambda: None
+
+    out = asyncio.run(cloudadd.wait_landing(
+        object(), "inbox", {}, "magnet:x", get=lambda k: values.get(k), lease_check=lease))
+
+    assert out == []
+    assert captured.get("lease_check") is lease
