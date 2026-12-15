@@ -1706,6 +1706,12 @@ def _finish_cloud(job_id: str, source: str, out: dict) -> None:
     """
     records = out.get("records") or []
     if not records:
+        failed = out.get("failed") or []
+        if failed:
+            detail = "；".join(
+                f"{f.get('source') or '落地条目'}：{f.get('error') or '未知错误'}"
+                for f in failed)
+            raise RuntimeError(f"云盘整理失败：{detail}")
         raise RuntimeError("云添加没有产出可归档的目录")
     source = str(out.get("source") or source)
     for rec in records:

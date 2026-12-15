@@ -236,7 +236,9 @@ def organize_landed(landed, backend, my_inbox: str, dest: str, code: str,
             failed.append({"source": item.folder, "error": str(exc)[:200]})
             continue
         records.append({
-            "folder": moved["target"],
+            # 归档键仍用规范番号（MIMK-014）；目录名可能因敏感词退成
+            # MIMK_014，定位三元组以实际目录为准，键与去重口径不变。
+            "folder": folder_code or moved["target"],
             "path": f"{backend.kind}:{dest}/{moved['target']}",
             "backend": backend.kind,
             "root": dest,

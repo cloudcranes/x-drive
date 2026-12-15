@@ -491,3 +491,62 @@ def test_apply_rolls_back_when_verification_listing_fails():
         cloudorganize.apply(cloud, "inbox", plan, "A-1", dst_root="archive")
 
     assert cloud.files == {"inbox/A-1/a.mp4": 10}
+
+
+# ─────────────────────────────────────────── 敏感词退路
+
+def _sensitive(*_a, **_k):
+    raise RuntimeError(
+        "clouddrive2 调用失败：api error Cloud 迅雷云盘 api error: "
+        "code: file_rename_sensitive, message: 名字中含有敏感词")
+
+
+def test_apply_retries_target_dir_with_safe_name_on_sensitive_word():
+    """迅雷云盘把 MIMK-014 判成敏感词时，换 MIMK_014 建目录并完成归档。"""
+    cloud = FakeCloud({"inbox/seed/MIMK-014.mp4": 100})
+    plan = cloudorganize.plan("seed", [F("MIMK-014.mp4", 100)],
+                              folder_code="MIMK-014")
+    original = cloud.ensure_dir
+
+    def ensure(path):
+        if path.endswith("/MIMK-014"):
+            _sensitive()
+        return original(path)
+
+    cloud.ensure_dir = ensure
+    out = cloudorganize.apply(cloud, "inbox", plan, "MIMK-014", dst_root="archive")
+
+    assert out["target"] == "MIMK_014"
+    assert out["folder"] == "archive/MIMK_014"
+    assert out["files"] == ["MIMK_014.mp4"]
+    assert "archive/MIMK_014/MIMK_014.mp4" in cloud.files
+
+
+def test_apply_retries_file_name_on_sensitive_word():
+    """目录正常但文件改名被敏感词拦：文件名也换下划线写法，回读核验跟着用新名。"""
+    cloud = FakeCloud({"inbox/seed/MIMK-014.mp4": 100})
+    plan = cloudorganize.plan("seed", [F("MIMK-014.mp4", 100)],
+                              folder_code="MIMK-014")
+    original = cloud.move_file
+
+    def move(src, dst):
+        if dst.endswith("/MIMK-014.mp4"):
+            _sensitive()
+        return original(src, dst)
+
+    cloud.move_file = move
+    out = cloudorganize.apply(cloud, "inbox", plan, "MIMK-014", dst_root="archive")
+
+    assert out["target"] == "MIMK-014"
+    assert out["files"] == ["MIMK_014.mp4"]
+    assert "archive/MIMK-014/MIMK_014.mp4" in cloud.files
+
+
+def test_apply_sensitive_error_without_alternative_still_fails():
+    """连退路名也被拦时不能假装成功。"""
+    cloud = FakeCloud({"inbox/seed/ABC-123.mp4": 100})
+    plan = cloudorganize.plan("seed", [F("ABC-123.mp4", 100)],
+                              folder_code="ABC-123")
+    cloud.ensure_dir = _sensitive
+    with pytest.raises(OrganizeError, match="建目标目录失败"):
+        cloudorganize.apply(cloud, "inbox", plan, "ABC-123", dst_root="archive")

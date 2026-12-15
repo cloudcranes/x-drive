@@ -138,3 +138,28 @@ def test_organize_landed_canonicalizes_folder_code(monkeypatch):
     assert failed == []
     assert seen["folder_code"] == "TCHB-029"
     assert records[0]["folder"] == "TCHB-029"
+
+
+def test_organize_landed_keeps_canonical_key_with_fallback_dir(monkeypatch):
+    """目录因敏感词退成 MIMK_014 时，归档键仍是规范番号 MIMK-014，定位指向实际目录。"""
+    from app import cloudadd
+
+    class _Item:
+        folder = "seed"
+        files = [{"name": "MIMK-014.mp4", "size": 100}]
+        total = 100
+
+    def fake_apply(backend, src_root, plan, folder_code="", dst_root=""):
+        return {"target": "MIMK_014", "folder": f"dest/MIMK_014",
+                "files": ["MIMK_014.mp4"], "size": 100, "dropped": []}
+
+    class _Backend:
+        kind = "clouddrive2"
+
+    monkeypatch.setattr(cloudadd.cloudorganize, "apply", fake_apply)
+    records, _, failed = cloudadd.organize_landed(
+        [_Item()], _Backend(), "inbox", "dest", "MIMK-014")
+    assert failed == []
+    assert records[0]["folder"] == "MIMK-014"
+    assert records[0]["path"] == "clouddrive2:dest/MIMK_014"
+    assert records[0]["rel"] == "dest/MIMK_014"

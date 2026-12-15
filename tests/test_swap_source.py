@@ -332,3 +332,14 @@ def test_reconcile_backlog_merges_job_tried_candidates(tmp_path, monkeypatch):
     assert item["state"] == backlog.PENDING
     assert item["tried"] == ["a" * 40, "b" * 40, "c" * 40]
     assert changed and changed[0]["code"] == "DEMO-1"
+
+
+def test_web_finish_reports_organize_failure_reason():
+    """整理全失败时网页端任务错误要报真实原因，不能只说「没有产出可归档的目录」。"""
+    out = {"records": [], "source": _magnet("a" * 40),
+           "failed": [{"source": "MIMK014C",
+                       "error": "建目标目录失败：名字中含有敏感词"}]}
+    with pytest.raises(RuntimeError) as caught:
+        web._finish_cloud("jw", _magnet("a" * 40), out)
+    assert "云盘整理失败" in str(caught.value)
+    assert "名字中含有敏感词" in str(caught.value)

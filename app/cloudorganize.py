@@ -46,6 +46,38 @@ class OrganizeError(RuntimeError):
     """整理失败（路径不安全、目标已存在、云端操作报错）。"""
 
 
+# 迅雷云盘对部分名字会回 file_rename_sensitive（「名字中含有敏感词」）——
+# 实测 `MIMK-014`、`MIMK-015` 这类带连字符的番号会被拦，但 `MIMK_014` /
+# `MIMK014` 可以建目录、改名。命中时换一个仍能被 codes.canonical 认回
+# 同一番号的写法重试，别让整次归档失败。
+_SENSITIVE_HINTS = ("file_rename_sensitive", "名字中含有敏感词", "敏感词")
+
+
+def is_sensitive_error(exc) -> bool:
+    """云端报错是不是「名字含敏感词」这类可换写法重试的错误。"""
+    text = str(exc or "")
+    if "回滚失败" in text:
+        return False        # 文件已不在源路径，换名重试只会再失败一次
+    return any(hint in text for hint in _SENSITIVE_HINTS)
+
+
+def _name_variants(name: str) -> list[str]:
+    """敏感词退路名：连字符换下划线 → 去掉连字符。
+
+    两种写法经 codes.canonical 都仍归一为同一个番号（MIMK_014 / MIMK014
+    → MIMK-014），不会破坏归档键与去重口径。
+    """
+    raw = (name or "").strip()
+    out: list[str] = []
+    if "-" not in raw:
+        return out
+    for alt in (raw.replace("-", "_"), raw.replace("-", "")):
+        alt = alt.strip()
+        if alt and alt != raw and alt not in out:
+            out.append(alt)
+    return out
+
+
 @dataclass
 class Plan:
     """一次云端整理的计划。"""
@@ -249,7 +281,8 @@ def renamed_files(plan_obj: Plan, folder_code: str) -> list[tuple[str, str]]:
         - 纯图片包（无正片）：依次按序号编号 `<番号>-N<后缀>`。
       · 任何情况都有重名防护，确保目标文件名绝对唯一。
     """
-    stem = re.sub(r"[^0-9A-Za-z-]+", "-", folder_code or "").strip("-") or "file"
+    # 下划线要保留：敏感词退路目录名是 MIMK_014，主名不能又被转回 MIMK-014。
+    stem = re.sub(r"[^0-9A-Za-z_-]+", "-", folder_code or "").strip("-") or "file"
     moves = list(plan_obj.move)
     if not moves:
         return []
@@ -360,19 +393,44 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
     dst_base = (dst_root or src_root).strip("/")
     # source 为空 = 文件直接躺在收件目录根下（单文件种子实测如此）
     src = f"{src_base}/{plan_obj.source}" if plan_obj.source else src_base
-    dst = f"{dst_base}/{plan_obj.target}"
     if not src_base or not dst_base:
         raise OrganizeError("落地目录或归档根为空，拒绝执行")
-    mapping = renamed_files(plan_obj, folder_code or plan_obj.target)
-    if len({new for _old, new in mapping}) != len(mapping):
-        raise OrganizeError(f"改名后出现重名：{mapping}")
+    requested_target = plan_obj.target
+    target = requested_target
+    dst = f"{dst_base}/{target}"
 
+    # 建目标目录：迅雷云盘把某些番号判成敏感词时（实测 MIMK-014），
+    # 换等价写法（MIMK_014 / MIMK014）重试；归档记录仍用规范番号做键。
     try:
         backend.ensure_dir(dst)
     except Exception as exc:                    # noqa: BLE001
-        raise OrganizeError(f"建目标目录失败：{exc}") from exc
+        if not is_sensitive_error(exc):
+            raise OrganizeError(f"建目标目录失败：{exc}") from exc
+        last_exc = exc
+        for alt in _name_variants(requested_target):
+            alt_dst = f"{dst_base}/{alt}"
+            try:
+                backend.ensure_dir(alt_dst)
+            except Exception as alt_exc:        # noqa: BLE001
+                if is_sensitive_error(alt_exc):
+                    last_exc = alt_exc
+                    continue
+                raise OrganizeError(f"建目标目录失败：{alt_exc}") from alt_exc
+            target = alt
+            dst = alt_dst
+            log.info("目标目录 %s 被判敏感词，改用 %s", requested_target, target)
+            break
+        else:
+            raise OrganizeError(f"建目标目录失败：{last_exc}") from last_exc
+
+    # 目录名退路了，文件主名也要跟着退路：MIMK-014.mp4 同样会被敏感词拦。
+    stem_code = target if target != requested_target else (folder_code or plan_obj.target)
+    mapping = renamed_files(plan_obj, stem_code)
+    if len({new for _old, new in mapping}) != len(mapping):
+        raise OrganizeError(f"改名后出现重名：{mapping}")
 
     moved: list[tuple[str, str]] = []
+    final_mapping: list[tuple[str, str]] = []
     # 已经归档过的（目标目录里已有同名同大小文件）→ 源文件是冗余，
     # 不搬、只把它交给清理（drop）。
     #
@@ -381,17 +439,38 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
     repeated: list[str] = []
     for old, new in mapping:
         if old == new and src == dst:
+            final_mapping.append((old, new))
             continue                             # 本来就在目标位置，不需要搬，也不参与回滚
+        final_new = new
         try:
             backend.move_file(f"{src}/{old}", f"{dst}/{new}")
         except Exception as exc:                # noqa: BLE001
-            if _is_already_archived(backend, dst, new, old, plan_obj):
+            if is_sensitive_error(exc):
+                if _is_already_archived(backend, dst, new, old, plan_obj):
+                    repeated.append(old)
+                    final_mapping.append((old, new))
+                    continue
+                taken = {n for _, n in final_mapping}
+                taken |= {n for _, n in mapping if n != new}
+                try:
+                    final_new = _move_sensitive_retry(
+                        backend, f"{src}/{old}", dst, new, taken)
+                except Exception as retry_exc:  # noqa: BLE001
+                    _rollback(backend, moved, dst, src)
+                    raise OrganizeError(f"移动 {old} 失败：{retry_exc}") from retry_exc
+                if not final_new:
+                    _rollback(backend, moved, dst, src)
+                    raise OrganizeError(f"移动 {old} 失败：{exc}") from exc
+            elif _is_already_archived(backend, dst, new, old, plan_obj):
                 # 目标里已经有同样的文件了：这次是重复下载，源文件是冗余
                 repeated.append(old)
+                final_mapping.append((old, new))
                 continue
-            _rollback(backend, moved, dst, src)
-            raise OrganizeError(f"移动 {old} 失败：{exc}") from exc
-        moved.append((new, old))                # 记下反方向，便于回滚
+            else:
+                _rollback(backend, moved, dst, src)
+                raise OrganizeError(f"移动 {old} 失败：{exc}") from exc
+        moved.append((final_new, old))          # 记下反方向，便于回滚
+        final_mapping.append((old, final_new))
 
     # 回读核验：目标目录里的每个文件，名字与大小都要对得上。
     # 不核验就记账，曾经出现过「云端没有/不完整，站内却显示已归档」的假账。
@@ -403,7 +482,7 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
     except Exception as exc:
         _rollback(backend, moved, dst, src)
         raise OrganizeError(f"核验目标目录失败（列 {dst} 出错）：{exc}") from exc
-    for old, new in mapping:
+    for old, new in final_mapping:
         if new not in actual:
             _rollback(backend, moved, dst, src)
             raise OrganizeError(f"核验失败：{dst}/{new} 不在目标目录里")
@@ -414,12 +493,27 @@ def apply(backend, src_root: str, plan_obj: Plan, folder_code: str = "",
                 f"核验失败：{new} 大小不符（远端 {actual[new]}，落地时 {want_size}）")
         files_out.append(new)
 
-    return {"target": plan_obj.target, "folder": dst,
+    return {"target": target, "folder": dst,
             "files": files_out,
             "size": plan_obj.size,
             "dropped": plan_obj.drop,
             # 目标里本来就有的（重复下载）：这些源文件是冗余，交给清理
             "repeated": repeated}
+
+
+def _move_sensitive_retry(backend, src_path: str, dst_dir: str, new_name: str,
+                          taken: set[str]) -> str:
+    """改名被云盘敏感词拦截时，依次换退路名重试；都不行返回空串。"""
+    for alt in _name_variants(new_name):
+        if alt in taken:
+            continue
+        try:
+            backend.move_file(src_path, f"{dst_dir}/{alt}")
+            return alt
+        except Exception as exc:                # noqa: BLE001
+            if not is_sensitive_error(exc):
+                raise
+    return ""
 
 
 def _is_already_archived(backend, dst: str, new_name: str, old_name: str,
