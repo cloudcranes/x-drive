@@ -2245,17 +2245,25 @@ createApp({
     };
 
     // ── 归档操作 ────────────────────────────────────────
+    const watchKey = (x) => String((x && (x.code || x.id)) || "");
+    const applyWatch = (code, watch) => {
+      const key = String(code || "");
+      const next = Object.assign({}, watch || {});
+      for (const t of tasks.value) {
+        if (watchKey(t) === key) t.watch = Object.assign({}, next);
+      }
+      if (detail.value && watchKey(detail.value) === key) {
+        detail.value.watch = Object.assign({}, next);
+      }
+    };
+    // 局部更新观看状态：服务端 /api/watch 已返回最新 watch，不再整页 load()
     const patchWatch = async (t, patch) => {
       try {
         const code = t.code || t.id;
-        await post("/api/watch", Object.assign({code: code}, patch));
-        await load();
-        // load() 换了整个数组，弹层里还指着旧对象 —— 得换成刷新后的那条，
-        // 否则「收藏 / 已看」的角标不跟着变
-        if (detail.value) {
-          const fresh = tasks.value.find(x => (x.code || x.id) === code);
-          if (fresh) detail.value = fresh;
-        }
+        const d = await post("/api/watch", Object.assign({code: code}, patch));
+        const next = (d && d.watch && typeof d.watch === "object")
+          ? d.watch : Object.assign({}, (t && t.watch) || {}, patch);
+        applyWatch(code, next);
         toast("已保存");
       } catch (e) { toast("保存失败：" + (e.message || e), false); }
     };

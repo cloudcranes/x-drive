@@ -348,3 +348,43 @@ def test_safety_path_avoids_the_source_backup(env, tmp_path):
     web.STORE.finish("j1", "done")
     web.backup_now(src)
     assert os.path.abspath(web._safety_path(src)) != os.path.abspath(src)
+
+
+# ─────────────────────────────────────────── P2：恢复接口加固
+
+def test_restore_source_is_limited_to_data_dir(env, tmp_path, monkeypatch):
+    """source 只能指向数据目录内的 .db：目录外路径与错误后缀都要拒绝。"""
+    web.STORE.start("j1", "A-1", "magnet:a")
+    web.STORE.finish("j1", "done")
+    bak = web.backup_now(str(tmp_path / "b.db"))["path"]
+    assert web.restore_check("b.db")["ok"] is True, "数据目录内相对路径应可用"
+
+    outside = tmp_path.parent / (tmp_path.name + "-outside.db")
+    outside.write_bytes(b"not a backup")
+    try:
+        out = web.restore_check(str(outside))
+        assert out["ok"] is False and "数据目录" in out["error"]
+        applied = web.restore_apply(str(outside), confirm=True)
+        assert applied["ok"] is False and "数据目录" in applied["error"]
+    finally:
+        outside.unlink(missing_ok=True)
+
+    wrong = tmp_path / "backup.txt"
+    wrong.write_text("x", encoding="utf-8")
+    assert web.restore_check(str(wrong))["ok"] is False
+    assert "结尾" in web.restore_check(str(wrong))["error"]
+    assert web.restore_check(bak)["ok"] is True
+
+
+def test_restore_confirm_holds_restore_lock(env, monkeypatch):
+    """restore_confirm 与 restore_apply 共用同一把锁，确认期间不能再进来改库。"""
+    seen = []
+
+    def fake_requeue(*_a, **_k):
+        seen.append(web._restore_lock.locked())
+        return {"requeued": 0, "held": 0, "failed": 0, "errors": []}
+
+    monkeypatch.setattr(web, "requeue_unfinished", fake_requeue)
+    out = web.restore_confirm(confirm=True)
+    assert out["ok"] is True
+    assert seen == [True], "restore_confirm 必须在 _restore_lock 内执行"

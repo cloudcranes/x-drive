@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-FC2_RE = re.compile(r"\bFC2[-_ ]?PPV[-_ ]?(\d{6,8})\b", re.I)
+# JavDB 写 FC2-3087371，JavBus/MetaTube 写 FC2-PPV-3087371 —— PPV 段可选
+FC2_RE = re.compile(r"\bFC2(?:[-_ ]?PPV)?[-_ ]?(\d{6,8})\b", re.I)
 HEYZO_RE = re.compile(r"\bHEYZO[-_ ]?(\d{3,5})\b", re.I)
 GENERIC_RE = re.compile(r"\b([A-Za-z]{2,6})[-_ ]?(\d{2,5})\b")
 # 带分隔符的强匹配：`MIMK-285` 比 `SIS001` 更可信，规范名优先用它
@@ -47,6 +48,8 @@ def normalize(code: str) -> str:
     code = code.strip().upper().replace("_", "-").replace(" ", "-")
     code = re.sub(r"-+", "-", code)
     m = re.match(r"^FC2-?PPV-?(\d+)$", code)
+    if not m:
+        m = re.match(r"^FC2-(\d{6,8})$", code)
     if m:
         return f"FC2-PPV-{m.group(1)}"
     m = re.match(r"^HEYZO-?(\d+)$", code)

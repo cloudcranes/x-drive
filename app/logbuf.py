@@ -14,6 +14,8 @@ from pathlib import Path
 
 LOG_PATH = os.getenv("LOG_PATH", "/data/x-drive.log")
 TAIL_BYTES = 512 * 1024
+# 首次读取窗口：按 limit 估算，不够再翻倍到 TAIL_BYTES
+READ_CHUNK = 64 * 1024
 
 _FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _LINE_RE = re.compile(
@@ -57,41 +59,53 @@ def install(path: str = "") -> str:
         return target
 
 
+def _read_tail(path: Path, size: int, budget: int) -> tuple[int, bytes]:
+    start = max(0, size - budget)
+    with path.open("rb") as fh:
+        fh.seek(start)
+        raw = fh.read()
+    return start, raw
+
+
 def tail(limit: int = 300, level: str = "", q: str = "") -> dict:
     """读文件尾部。多行异常栈会挂到上一条记录上，不拆成孤立行。"""
     limit = max(1, min(int(limit or 300), 2000))
-    path = Path(LOG_PATH)
+    # 优先读 install() 装上的真实路径；未安装（单测、离线脚本）才退回 LOG_PATH
+    path = Path(_path if _installed and _path else LOG_PATH)
     try:
         size = path.stat().st_size
     except OSError:
         return {"ok": True, "items": [], "size": 0, "path": str(path)}
-    start = max(0, size - TAIL_BYTES)
-    try:
-        with path.open("rb") as fh:
-            fh.seek(start)
-            raw = fh.read()
-    except OSError as exc:
-        return {"ok": False, "items": [], "size": size, "error": str(exc)[:200]}
-    lines = raw.decode("utf-8", "replace").splitlines()
-    if start and lines:
-        lines = lines[1:]                 # 从半行开始读，丢掉残句
+    budget = min(TAIL_BYTES, max(READ_CHUNK, limit * 512))
+    while True:
+        try:
+            start, raw = _read_tail(path, size, budget)
+        except OSError as exc:
+            return {"ok": False, "items": [], "size": size, "error": str(exc)[:200]}
+        lines = raw.decode("utf-8", "replace").splitlines()
+        if start and lines:
+            lines = lines[1:]             # 从半行开始读，丢掉残句
 
-    items: list[dict] = []
-    current: dict | None = None
-    for line in lines:
-        match = _LINE_RE.match(line)
-        if match:
-            current = {"at": match.group(1), "level": match.group(2),
-                       "name": match.group(3), "text": match.group(4)}
-            items.append(current)
-        elif current is not None:
-            current["text"] += "\n" + line
+        items: list[dict] = []
+        current: dict | None = None
+        for line in lines:
+            match = _LINE_RE.match(line)
+            if match:
+                current = {"at": match.group(1), "level": match.group(2),
+                           "name": match.group(3), "text": match.group(4)}
+                items.append(current)
+            elif current is not None:
+                current["text"] += "\n" + line
 
-    if level:
-        want = level.upper()
-        items = [i for i in items if i["level"] == want]
-    if q:
-        needle = q.lower()
-        items = [i for i in items
-                 if needle in i["text"].lower() or needle in i["name"].lower()]
+        if level:
+            want = level.upper()
+            items = [i for i in items if i["level"] == want]
+        if q:
+            needle = q.lower()
+            items = [i for i in items
+                     if needle in i["text"].lower() or needle in i["name"].lower()]
+        # 够 limit 条或已到文件头/最大窗口就停；否则翻倍往前再多读一段
+        if start == 0 or budget >= TAIL_BYTES or len(items) >= limit:
+            break
+        budget = min(TAIL_BYTES, budget * 2)
     return {"ok": True, "items": items[-limit:], "size": size, "path": str(path)}

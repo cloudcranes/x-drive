@@ -126,14 +126,22 @@ def put(url: str, data: bytes, ctype: str = "image/jpeg") -> Path | None:
         return None
     purge_legacy()
     path = path_for(url, ext_for(ctype, url))
+    # 临时文件名带 pid + 线程 id：并发写同一张图时不能共用同一个 .tmp
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
         tmp.write_bytes(data)
-        tmp.replace(path)
+        with _lock:
+            tmp.replace(path)          # 串行化 rename：Windows 并发替换同一目标会拒绝访问
     except OSError as exc:
         log.warning("写图片缓存失败：%s", exc)
         return None
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
     return path
 
 
@@ -262,6 +270,8 @@ def purge_legacy() -> int:
         pass
     if removed:
         log.info("清掉 %d 个老布局的图片缓存文件（无法迁移）", removed)
+    # 顺手清掉上次进程中断留下的过期 .tmp
+    sweep_tmp()
     return removed
 
 

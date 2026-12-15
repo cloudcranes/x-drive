@@ -5765,6 +5765,29 @@ def _fmt_at(ts: float) -> str:
     return time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "未知"
 
 
+def _restore_source(source: str) -> tuple[str, str]:
+    """把恢复源限制在数据目录（备份目录）内的 .db 文件，返回 (绝对路径, 错误)。
+
+    与 backup_now 的目标限制对齐：接口传入的 source 不能指向数据目录之外的
+    任意文件（否则「检查/恢复」会被用来探测或覆盖库外路径）。
+    """
+    raw = (source or "").strip()
+    if not raw:
+        return "", "备份文件不存在"
+    base_dir = Path(jobs_db_path()).resolve().parent
+    given = Path(raw)
+    resolved = (given if given.is_absolute() else base_dir / given).resolve()
+    try:
+        resolved.relative_to(base_dir)
+    except ValueError:
+        return "", "备份文件必须位于数据目录内"
+    if resolved.suffix.lower() != ".db":
+        return "", "备份文件必须以 .db 结尾"
+    if not resolved.is_file():
+        return "", "备份文件不存在"
+    return str(resolved), ""
+
+
 def restore_check(source: str) -> dict:
     """恢复前检查（**严格只读**）：报告备份里有什么、版本对不对、能不能直接恢复。
 
@@ -5775,8 +5798,10 @@ def restore_check(source: str) -> dict:
     版本不匹配时只**标注**（needs_migration），不擅自升级备份库 —— 要不要升、
     升到哪版由恢复动作在真正覆盖后处理。
     """
-    if not source or not os.path.isfile(source):
-        return {"ok": False, "error": "备份文件不存在"}
+    resolved, error = _restore_source(source)
+    if error:
+        return {"ok": False, "error": error}
+    source = resolved
     try:
         conn = _open_readonly(source)
     except sqlite3.Error as exc:
@@ -5887,6 +5912,10 @@ def restore_apply(source: str, confirm: bool = False) -> dict:
     """
     if not confirm:
         return {"ok": False, "error": "需要 confirm=true"}
+    resolved, error = _restore_source(source)
+    if error:
+        return {"ok": False, "error": error}
+    source = resolved
     with _restore_lock:
         pre = restore_check(source)
         if not pre.get("ok"):
@@ -5912,8 +5941,12 @@ def restore_apply(source: str, confirm: bool = False) -> dict:
         try:
             src = _open_readonly(source)
             try:
-                with sqlite3.connect(jobs_db_path()) as dst:
+                dst = sqlite3.connect(jobs_db_path())
+                try:
                     src.backup(dst)          # 用 sqlite 的 backup API：WAL 下拷文件会缺页
+                    dst.commit()
+                finally:
+                    dst.close()
             finally:
                 src.close()
         except Exception as exc:
@@ -5978,48 +6011,50 @@ def restore_confirm(confirm: bool = False, force: bool = False) -> dict:
     """对账完成：清掉 reconcile_required、放开调度，并**立刻**把未完成任务入队。
 
     默认要求库里没有未完成任务（恢复出来的「未完成」多半是旧状态，直接放行会重复下载）；
-    确实要带着它们继续，就显式 force=true。
+    确实要带着它们继续，就显式 force=true。与 restore_apply 共用同一把锁，
+    避免恢复覆盖与确认放行交错执行。
     """
-    pending = _store()
-    marks = pending.state_get(RECONCILE_KEY)
-    left = pending.unfinished_any()
-    unfinished = [{"id": j.get("id"), "code": j.get("code"), "stage": j.get("stage")}
-                  for j in left]
-    if not confirm:
-        return {"ok": False, "reconcile_required": bool(marks.get("required")),
-                "unfinished": unfinished, "error": "需要 confirm=true"}
-    if left and not force:
-        return {"ok": False, "reconcile_required": bool(marks.get("required")),
-                "unfinished": unfinished,
-                "error": f"库里还有 {len(left)} 个未完成任务，先处理掉或确认无碍后 force=true"}
-    # 两处标记都要清：库内清了而旁路文件还在，闸门会一直关着（反过来也一样）
-    clear_errors = []
-    try:
-        pending.state_put({RECONCILE_KEY: {}})
-    except Exception as exc:
-        clear_errors.append(f"清除库内标记失败：{str(exc)[:150]}")
-    try:
-        store.clear_reconcile_mark(_db_path())
-    except Exception as exc:
-        clear_errors.append(f"清除旁路标记失败：{str(exc)[:150]}")
-    if clear_errors:
-        # 留着标记就不算确认成功：宁可多停一会儿，也不能带着旧状态开工
-        return {"ok": False, "reconcile_required": True,
-                "error": "；".join(clear_errors)}
-    set_paused(False)
-    # 入队走 requeue → admit（同一道闸门）。以前这里只放开暂停就返回，而
-    # _resume_loop 是启动时的一次性线程，恢复出来的任务再也没人接（E3）。
-    out = requeue_unfinished("对账确认后")
-    log.info("对账完成，恢复调度：入队 %d 个（排队等放行 %d），失败 %d 个",
-             out["requeued"], out["held"], out["failed"])
-    return {"ok": True, "reconcile_required": False, "paused": paused(),
-            "unfinished": len(left), "requeued": out["requeued"],
-            "held": out["held"], "requeue_failed": out["failed"],
-            "errors": out["errors"],
-            "hint": (f"调度已放开；{out['requeued']} 个未完成任务已重新入队"
-                     f"（其中 {out['held']} 个在排队等放行）"
-                     + (f"，{out['failed']} 个入队失败，见 errors" if out["failed"] else "")
-                     if out["requeued"] or out["failed"] else "调度已放开；没有未完成任务需要入队")}
+    with _restore_lock:
+        pending = _store()
+        marks = pending.state_get(RECONCILE_KEY)
+        left = pending.unfinished_any()
+        unfinished = [{"id": j.get("id"), "code": j.get("code"), "stage": j.get("stage")}
+                      for j in left]
+        if not confirm:
+            return {"ok": False, "reconcile_required": bool(marks.get("required")),
+                    "unfinished": unfinished, "error": "需要 confirm=true"}
+        if left and not force:
+            return {"ok": False, "reconcile_required": bool(marks.get("required")),
+                    "unfinished": unfinished,
+                    "error": f"库里还有 {len(left)} 个未完成任务，先处理掉或确认无碍后 force=true"}
+        # 两处标记都要清：库内清了而旁路文件还在，闸门会一直关着（反过来也一样）
+        clear_errors = []
+        try:
+            pending.state_put({RECONCILE_KEY: {}})
+        except Exception as exc:
+            clear_errors.append(f"清除库内标记失败：{str(exc)[:150]}")
+        try:
+            store.clear_reconcile_mark(_db_path())
+        except Exception as exc:
+            clear_errors.append(f"清除旁路标记失败：{str(exc)[:150]}")
+        if clear_errors:
+            # 留着标记就不算确认成功：宁可多停一会儿，也不能带着旧状态开工
+            return {"ok": False, "reconcile_required": True,
+                    "error": "；".join(clear_errors)}
+        set_paused(False)
+        # 入队走 requeue → admit（同一道闸门）。以前这里只放开暂停就返回，而
+        # _resume_loop 是启动时的一次性线程，恢复出来的任务再也没人接（E3）。
+        out = requeue_unfinished("对账确认后")
+        log.info("对账完成，恢复调度：入队 %d 个（排队等放行 %d），失败 %d 个",
+                 out["requeued"], out["held"], out["failed"])
+        return {"ok": True, "reconcile_required": False, "paused": paused(),
+                "unfinished": len(left), "requeued": out["requeued"],
+                "held": out["held"], "requeue_failed": out["failed"],
+                "errors": out["errors"],
+                "hint": (f"调度已放开；{out['requeued']} 个未完成任务已重新入队"
+                         f"（其中 {out['held']} 个在排队等放行）"
+                         + (f"，{out['failed']} 个入队失败，见 errors" if out["failed"] else "")
+                         if out["requeued"] or out["failed"] else "调度已放开；没有未完成任务需要入队")}
 
 
 def restore_status() -> dict:
@@ -6085,6 +6120,7 @@ def main() -> None:
     httpd = serve()
     # 启动清扫：上次崩溃残留的 faststart 临时目录里的数 GB 中间件（P1-11）
     _sweep_faststart_dirs()
+    imgcache.sweep_tmp()          # 图片缓存目录里中断留下的过期 .tmp
     # 磁盘空间调度线程：排队任务要能被自动放行，不能只靠提交时那一次判断
     threading.Thread(target=_queue_loop, daemon=True, name="disk-queue").start()
     # 重启对账：上次没跑完的任务重新入队，不从头再下

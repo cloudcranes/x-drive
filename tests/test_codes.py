@@ -80,3 +80,16 @@ def test_equivalent_treats_fc2_ppv_alias_as_same():
     assert not codes.equivalent("FC2-PPV-3087371", "FC2-PPV-3087372")
     assert not codes.equivalent("SSIS-123", "SSIS-124")
     assert not codes.equivalent("", "FC2-PPV-3087371")
+
+
+def test_fc2_without_ppv_is_detected_consistently():
+    """JavDB 写法 FC2-3087371 也要识别为 FC2-PPV-3087371，与 key/canonical 一致。"""
+    from app import codes
+    assert codes.detect("FC2-3087371") == "FC2-PPV-3087371"
+    assert codes.detect("javdb FC2-3087371 标题") == "FC2-PPV-3087371"
+    assert codes.detect("FC2-PPV-3087371") == "FC2-PPV-3087371"
+    assert codes.detect("fc2ppv3087371") == "FC2-PPV-3087371"
+    assert codes.canonical("FC2-3087371") == "FC2-PPV-3087371"
+    assert codes.key("FC2-3087371") == codes.key("FC2-PPV-3087371") == "FC2-PPV-3087371"
+    assert codes.normalize("FC2-3087371") == "FC2-PPV-3087371"
+    assert codes.equivalent("FC2-3087371", "FC2-PPV-3087371")

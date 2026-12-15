@@ -265,3 +265,39 @@ def test_settings_success_message_still_works():
       assert.equal(app.saveOk.value, true);
       assert.match(app.saveMsg.value, /已保存 1 项/);
     ''')
+
+
+def test_watch_toggles_update_locally_without_full_reload():
+    run_js(r'''
+      const srv = {pos: 10, dur: 100, pct: 10, done: false, fav: false};
+      setFetch((u, opts) => {
+        if (u.includes("/api/watch") && opts.method === "POST") {
+          const b = JSON.parse(opts.body);
+          if (b.fav !== undefined) srv.fav = b.fav;
+          if (b.done !== undefined) srv.done = b.done;
+          return response({ok: true, code: b.code, watch: Object.assign({}, srv)});
+        }
+        return baseResponse(u);
+      });
+      const task = {code: "ABC-1", watch: Object.assign({}, srv)};
+      const other = {code: "XYZ-2", watch: {fav: false, done: false}};
+      app.tasks.value = [task, other];
+      app.detail.value = task;
+      const before = requests.length;
+
+      await app.toggleFav(task);
+      await flush();
+      let made = requests.slice(before).map(r => r.url);
+      assert.equal(made.some(u => u.includes("/api/tasks")), false, "收藏不该整页重拉 /api/tasks");
+      assert.equal(app.tasks.value[0].watch.fav, true);
+      assert.equal(app.detail.value.watch.fav, true);
+
+      const before2 = requests.length;
+      await app.toggleDone(app.detail.value);
+      await flush();
+      made = requests.slice(before2).map(r => r.url);
+      assert.equal(made.some(u => u.includes("/api/tasks")), false, "已看切换不该整页重拉");
+      assert.equal(app.tasks.value[0].watch.done, true);
+      assert.equal(app.detail.value.watch.done, true);
+      assert.equal(app.tasks.value[1].watch.done, false, "别的条目不受影响");
+    ''')

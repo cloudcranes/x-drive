@@ -299,6 +299,32 @@ class Settings:
         self._store = store          # store.Store 实例，有 state_get/state_put
         self._lock = threading.Lock()
         self._cache: dict[str, tuple] = {}   # key -> (value, fetched_at)
+        # settings 整包缓存：explicit()/snapshot()/get() 共用，避免热路径每次
+        # 都同步查一遍 SQLite；set 写库后立即置空。
+        self._state_cache: tuple[dict, float] | None = None
+
+    # ---- 读 state 表里的 settings 包（带 TTL）
+    def _state(self) -> dict:
+        now = time.time()
+        with self._lock:
+            hit = self._state_cache
+            if hit and now - hit[1] < TTL:
+                return hit[0]
+        try:
+            data = self._store.state_get(SETTINGS_KEY)
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        with self._lock:
+            self._state_cache = (data, time.time())
+        return data
+
+    def _invalidate(self, keys=()) -> None:
+        with self._lock:
+            for key in keys:
+                self._cache.pop(key, None)
+            self._state_cache = None
 
     # ---- 读单个值（带缓存）
     def get(self, key: str):
@@ -322,10 +348,7 @@ class Settings:
         spec = SETTINGS_SPEC.get(key)
         if spec is None:
             return False, None
-        try:
-            data = self._store.state_get(SETTINGS_KEY)
-        except Exception:
-            data = {}
+        data = self._state()
         if key in data:
             try:
                 return True, _coerce(spec["type"], data[key])
@@ -342,10 +365,7 @@ class Settings:
     # ---- 读「当前生效」的原始来源（网页展示用：区分来自设置/环境变量/默认）
     def _read(self, key: str, spec: dict):
         # 1. state 表里的 settings
-        try:
-            data = self._store.state_get(SETTINGS_KEY)
-        except Exception:
-            data = {}
+        data = self._state()
         if key in data:
             return _coerce(spec["type"], data[key])
         # 2. 环境变量
@@ -357,10 +377,7 @@ class Settings:
 
     # ---- 全部设置项的「当前值 + 来源」快照（网页设置面板用）
     def snapshot(self) -> dict:
-        try:
-            data = self._store.state_get(SETTINGS_KEY)
-        except Exception:
-            data = {}
+        data = self._state()
         out = {}
         for key, spec in SETTINGS_SPEC.items():
             if key in data:
@@ -406,8 +423,7 @@ class Settings:
             self._store.state_mutate(SETTINGS_KEY, _apply)
         except Exception:
             return False
-        with self._lock:
-            self._cache.pop(key, None)
+        self._invalidate((key,))
         return True
 
     # ---- 批量写（网页一次保存多个）
@@ -449,9 +465,7 @@ class Settings:
             self._store.state_mutate(SETTINGS_KEY, _apply)
         except Exception:
             return {"ok": False, "saved": [], "failed": {k: "写库失败" for k in prepared}}
-        with self._lock:
-            for key in prepared:
-                self._cache.pop(key, None)
+        self._invalidate(prepared)
         return {"ok": True, "saved": sorted(prepared), "failed": {}}
 
 

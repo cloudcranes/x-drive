@@ -57,10 +57,14 @@ class Config:
     #    不必重启）。这些字段不再进 dataclass 的 __init__，由 from_env 之后动态读。
     #    其余（token / 端口 / 挂载路径等启动参数）仍是 dataclass 字段，保持不变。
     def _settings(self) -> "settings_mod.Settings":
-        inst = settings_mod.Settings(task_store(self))
-        # 绑定给 scrapers（METATUBE_* / JAVBUS_* / META_USE_JAVBUS 的热更新桥）
-        settings_mod.bind(inst)
-        return inst
+        global _BOT_SETTINGS
+        s = task_store(self)
+        with _BOT_SETTINGS_LOCK:
+            if _BOT_SETTINGS is None or _BOT_SETTINGS._store is not s:
+                _BOT_SETTINGS = settings_mod.Settings(s)
+                # 绑定给 scrapers（METATUBE_* / JAVBUS_* / META_USE_JAVBUS 的热更新桥）
+                settings_mod.bind(_BOT_SETTINGS)
+            return _BOT_SETTINGS
 
     def _get(self, key: str):
         try:
@@ -160,6 +164,8 @@ def safe_dir_name(key: str) -> str:
 
 
 _STORE: "store.Store | None" = None
+_BOT_SETTINGS: "settings_mod.Settings | None" = None
+_BOT_SETTINGS_LOCK = threading.Lock()
 
 
 def task_store(cfg: Config) -> "store.Store":

@@ -826,8 +826,13 @@ class Store:
         if not target.lower().endswith(".db"):
             raise ValueError("backup target must end with .db")
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-        with self._lock, self._conn() as src, sqlite3.connect(target) as dst:
-            src.backup(dst)
+        with self._lock, self._conn() as src:
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+                dst.commit()
+            finally:
+                dst.close()
         return target
 
     def stats(self) -> dict:

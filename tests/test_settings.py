@@ -276,3 +276,54 @@ def test_web_set_settings_exception_includes_error(tmp_path, monkeypatch):
     assert out["ok"] is False
     assert "db locked" in out["error"]
     assert out["failed"]
+
+
+# ─────────────────────────────────────────── P2：缓存不能被绕过
+
+def test_main_config_reuses_settings_cache(tmp_path, monkeypatch):
+    """bot 侧 Config 不能每次访问都新建 Settings 实例，否则 TTL 缓存形同虚设。"""
+    from app import main
+    monkeypatch.setattr(main, "_STORE", None)
+    monkeypatch.setattr(main, "_BOT_SETTINGS", None)
+    monkeypatch.delenv("CLOUD_POLL", raising=False)
+    cfg = main.Config(
+        token="x", allowed={1}, max_mb=10, concurrency=1,
+        state_path=str(tmp_path / "state.json"), tmp_root=str(tmp_path / "dl"),
+        pending_dir=str(tmp_path / "pending"), metrics_path=str(tmp_path / "metrics.json"),
+        state_dir=str(tmp_path / "work"), jobs_db=str(tmp_path / "jobs.db"),
+    )
+    try:
+        first = cfg._settings()
+        assert cfg._settings() is first, "同一任务库应复用同一个 Settings 实例"
+        assert settings_mod.bound() is first, "热更新桥应绑到该单例"
+        main.task_store(cfg).state_put({"settings": {"CLOUD_POLL": 5}})
+        assert cfg.get("CLOUD_POLL") == 5
+        # 另一连接改库（模拟别的进程），TTL 内仍走缓存
+        _store(tmp_path).state_put({"settings": {"CLOUD_POLL": 9}})
+        assert cfg.get("CLOUD_POLL") == 5
+    finally:
+        settings_mod.bind(None)
+        monkeypatch.setattr(main, "_STORE", None)
+        monkeypatch.setattr(main, "_BOT_SETTINGS", None)
+
+
+def test_explicit_uses_cached_state_within_ttl(tmp_path, monkeypatch):
+    """explicit() 也走 state 缓存：不在热路径上每次同步查 SQLite；set 后立即失效。"""
+    st = _store(tmp_path)
+    calls = []
+    real_get = st.state_get
+
+    def counting(key):
+        calls.append(key)
+        return real_get(key)
+
+    st.state_get = counting
+    monkeypatch.delenv("METATUBE_URL", raising=False)
+    s = settings_mod.Settings(st)
+    assert s.explicit("METATUBE_URL") == (False, None)
+    assert s.explicit("METATUBE_URL") == (False, None)
+    assert s.get("METATUBE_URL") == ""
+    assert len(calls) == 1, "explicit/读取应共用 state 缓存，不重复打库"
+    assert s.set("METATUBE_URL", "http://mt:8090") is True
+    assert s.explicit("METATUBE_URL") == (True, "http://mt:8090")
+    assert len(calls) == 2, "set 后必须失效缓存，立刻读到新值"

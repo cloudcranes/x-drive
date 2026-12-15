@@ -153,38 +153,19 @@ bash scripts/verify.sh        # 需在有 docker 权限的账号下运行
 | `CLEANUP_KEEP_RECENT` | 归档回收：永远保留最近几个，默认 10 |
 | `CLEANUP_OLDER_DAYS` | 归档回收：只考虑这么久的归档 |
 
-## 首页媒体墙
+## 关键词搜索
 
-归档列表上方是「最近上架」的封面流：点一张卡 = 把这个番号填进搜索框并搜资源，
-后面仍然走「选一条磁力 → 确认 → 下载」，媒体墙本身不发任何下载请求。
+归档列表的搜索框既支持番号精确匹配（走磁力搜索），也支持 `MIMK`、`SSIS` 或标题
+里的词（回车走 `/api/find`）。结果是封面网格，点一张卡就切到该番号的磁力列表，
+再走「选一条磁力 → 确认 → 下载」，搜索本身不发任何下载请求。
 
-- 三个内置来源，设置里下拉切换：
-  - `javbus`（默认）：数据源里那个 JavBus 实例的 `/api/movies?page=N`，JSON、快；
-  - `javdb`：`javdb.com` 首页「最新」，**HTML 解析**（它没有公开 JSON 接口），
-    字段更全（带评分、磁链标记），每页 40 条，「还有下一页」看页面上的
-    `rel="next"` 而不是数条数；
-  - `custom`：见下；
-- **不只限于这些**：设置 → 内容 → 媒体墙来源选 `custom`，填一个返回 JSON 的地址即可，
-  `{page}` 会替换成页码。字段名按常见别名认：
-  列表 `movies` / `items` / `data` / `results` / `list` / `records`，
-  番号 `id` / `code` / `number`，封面 `img` / `cover` / `thumb` / `poster`，
-  标题 `title` / `name`，日期 `date` / `release_date` / `updated`，
-  分页 `hasNextPage` / `has_more` / `hasMore` / `next`（都没有就按「满页=还有」兜底）；
-- 首屏只摆「几行」（设置里可调，一行约 6 张），剩下的点「更多」按批放；
-  「换一批」会越过 120 秒缓存重新取；
-- 封面走同源 `/proxy`，图床域名在白名单里（`javbus.com` / `jdbstatic.com` /
-  `pics.dmm.co.jp` / `awsimgsrc.dmm.co.jp` / `whatslink.info`）。自定义源的封面若不在
-  白名单内会显示「无封面」——这是刻意的：代理不做任意 URL 转发；
-- 取到过的图会落盘缓存。这不是优化而是必需品：`www.javbus.com` 实测同图连打
-  5 次会有 2 次握手超时，不缓存就是一半「无封面」；命中缓存后单张 8ms（实测），
-  且不再请求外网。细节见下面「图片缓存」；
-- 已归档的番号在封面上有绿标，不会重复点；
-- 上游挂了不影响首页其它部分，媒体墙那一条会写明失败原因；
-- 关掉入口：设置 → 内容 → 取消「显示媒体墙」（首页更快，也不再请求外部接口）。
+- 取数在 `app/find.py`：先问 JavBus 的 `/api/movies/search`，返回空再回退到
+  `javdb.com/search`（`app/javdbwall.py` 负责 HTML 解析）；
+- 同一个关键词 5 分钟内只打一次上游（按关键词与条数上限分别缓存）；
+- 上游挂了只返回 `ok:false` 与失败原因，不影响页面其它部分；
+- 封面走同源 `/proxy`，取到过的图会落盘缓存（见「图片缓存」）。
 
-实现分两层：`app/wall.py` 负责取数与字段归一，`app/webui.html` 的 `loadWall()`
-负责渲染。要加一个内置来源，在 `app/wall.py` 的 `SOURCES` 与 `_FETCHERS`
-里各加一项即可，前端下拉框照着这份注册表渲染。
+旧版「首页媒体墙」已于 2026-10-25 移除，首页只展示已归档资源。
 
 ## 云盘归档（磁力直接进云盘，不占本地磁盘）
 
@@ -239,7 +220,7 @@ bash scripts/verify.sh        # 需在有 docker 权限的账号下运行
 
 ## 图片缓存
 
-封面、截图、媒体墙封面都走同一个同源代理 `/proxy`，**取到过就落盘**，之后同一张图
+封面、截图都走同一个同源代理 `/proxy`，**取到过就落盘**，之后同一张图
 不再请求外网。起因是图床握手不稳（`www.javbus.com` 实测同一张图连打 5 次：
 200/200/200/超时/超时），一次成功就该永久可用。
 
@@ -612,7 +593,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 | `app/sources.py` | 按番号搜磁力：javbus / sukebei / bt4g 多源注册表、去重排序 |
 | `app/find.py` | 关键词搜索（`/api/find`）：javbus + javdb 搜索、字段归一、5 分钟缓存 |
 | `app/javbus.py` | javbus JSON API 客户端：元数据与磁力列表 |
-| `app/javdbwall.py` | javdb 页面 HTML 解析：列表 → 卡片字段（它没有公开 JSON 接口） |
+| `app/javdbwall.py` | javdb 搜索 / 列表 HTML 解析：结果 → 卡片字段（它没有公开 JSON 接口） |
 | `app/meta.py` | 元数据抓取 + 磁盘缓存（javbus → javdb 回退）、名字 → ID 解析 |
 | `app/metatube.py` | 自建 MetaTube 刮削后端客户端 |
 | `app/metadata.py` | 生成随资源上传的附件：`movie.nfo` / `metadata.json` / `poster.jpg` / `manifest.json` |
@@ -633,4 +614,4 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirement
 | `app/metrics.py` | 运行指标：结果分类计数、最近成功 / 失败 |
 | `app/workspace.py` | 任务键归一（`key_of`）与目录归属 / 安全清理工具（本地下载链路已删，仅余工具） |
 
-共 1451 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。
+共 1515 个测试，`python -m pytest tests -q` 约 6 分钟跑完。`tests/bench.py` 是本地计算基准。

@@ -159,3 +159,44 @@ def test_root_follows_setting(monkeypatch, cache_dir):
         assert str(imgcache.root()) == "/tmp/from-setting"
     finally:
         settings_mod.bind(None)
+
+
+def test_put_uses_unique_tmp_names_under_concurrency(cache_dir, monkeypatch):
+    """并发写同一张图不能共用固定 .tmp 名字，否则互相截断/覆盖。"""
+    import threading
+    from pathlib import Path
+
+    real_write = Path.write_bytes
+    barrier = threading.Barrier(2, timeout=5)
+    names = []
+    lock = threading.Lock()
+
+    def fake_write(self, data):
+        if self.name.endswith(".tmp"):
+            with lock:
+                names.append(self.name)
+            barrier.wait()
+        return real_write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", fake_write)
+    out = []
+    threads = [threading.Thread(target=lambda i=i: out.append(
+        imgcache.put(URL, bytes([i]) * 100, "image/jpeg"))) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert len(names) == 2 and len(set(names)) == 2
+    assert all(out) and not list(cache_dir.glob("*.tmp"))
+    blob, _ctype, _path = imgcache.get(URL)
+    assert blob in (b"\x00" * 100, b"\x01" * 100)
+
+
+def test_purge_legacy_sweeps_stale_tmp(cache_dir):
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stale = cache_dir / "old.jpg.1.2.tmp"
+    stale.write_bytes(b"x")
+    old = time.time() - 7200
+    os.utime(stale, (old, old))
+    imgcache.purge_legacy()
+    assert not stale.exists()
